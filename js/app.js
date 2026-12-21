@@ -44,6 +44,7 @@ const L = {
   enroll: { reserved: 'محجوز (لم يدفع)', active: 'فعّال', completed: 'أنهى البرنامج', withdrawn: 'انسحب', refunded: 'مسترد' },
   role: { admin: 'إدارة', sales: 'مبيعات', operations: 'متابعة وشهادات' },
   kind: { diploma: 'دبلوم', course: 'دورة', workshop: 'ورشة' },
+  cert: { british_special: 'البورد البريطاني للتربية الخاصة والنطق واللغة وعلومها المساندة', british_medical: 'البورد البريطاني الطبي والعلوم المساندة', west_bridge: 'West Bridge College', aqaba: 'شهادة التربية والتعليم وتنمية الموارد البشرية (جامعة العقبة)', osia: 'شهادة أكاديمية أوسيا' },
   category: { trainer: 'أجور مدربين', ads: 'إعلانات', salary: 'رواتب', commission: 'عمولات', tools: 'أدوات واشتراكات', other: 'أخرى' }
 };
 const CLOSED = ['enrolled', 'not_interested', 'lost'];
@@ -185,6 +186,7 @@ const NAV = [
   { h: '#/leads', t: 'العملاء والمتابعات', i: '👥' },
   { h: '#/daily', t: 'تقريري اليومي', i: '💬' },
   { h: '#/enrollments', t: 'التسجيلات والدفعات', i: '💳' },
+  { h: '#/certificates', t: 'الشهادات', i: '🎓', ops: true },
   { h: '#/cohorts', t: 'الدفعات وقوائم الانتظار', i: '📅' },
   { h: '#/programs', t: 'البرامج', i: '📚' },
   { sec: 'الإدارة', admin: true },
@@ -202,7 +204,7 @@ function shell() {
     <div class="topbar"><b>نظام أوسيا</b><button class="btn sm" id="menuBtn">القائمة</button></div>
     <aside class="sidebar" id="sb">
       <div class="brand">نظام أوسيا<small>OSIA Management</small></div>
-      <nav>${NAV.filter(n => !n.admin || isAdmin()).map(n => n.sec
+      <nav>${NAV.filter(n => (!n.admin || isAdmin()) && (!n.ops || canVerify())).map(n => n.sec
         ? `<div class="sec">${esc(n.sec)}</div>`
         : `<a href="${n.h}">${n.i} ${esc(n.t)}</a>`).join('')}</nav>
       <div class="me">${esc(S.me.full_name)}<br><span class="muted" style="color:#b9c6d6">${esc(L.role[S.me.role])}</span><br>
@@ -233,6 +235,8 @@ const ROUTES = [
   [/^#\/enrollment\/([\w-]+)$/, viewEnrollment],
   [/^#\/invoice\/([\w-]+)$/, viewInvoice, true],
   [/^#\/invoices$/, viewInvoices, true],
+  [/^#\/receipt\/([\w-]+)$/, viewReceipt],
+  [/^#\/certificates$/, viewCertificates],
   [/^#\/cohorts$/, viewCohorts],
   [/^#\/cohort\/([\w-]+)$/, viewCohort],
   [/^#\/programs$/, viewPrograms],
@@ -703,7 +707,7 @@ async function viewEnrollment(main, id) {
         <div class="actions" style="margin-top:8px"><button class="btn sm" id="addInst">+ قسط</button></div>
         <h3>الدفعات المستلمة</h3>
         ${table([
-          { t: 'الإيصال', f: r => esc(r.receipt_no) },
+          { t: 'سند القبض', f: r => canVerify() ? `<a href="#/receipt/${r.id}"><b>${esc(r.receipt_no)}</b></a>` : esc(r.receipt_no) },
           { t: 'التاريخ', f: r => esc(r.paid_at) },
           { t: 'المبلغ', num: true, f: r => money(r.amount) },
           { t: 'الطريقة', f: r => esc(L.method[r.method]) },
@@ -712,12 +716,14 @@ async function viewEnrollment(main, id) {
         ], pays || [])}
       </div></div>
     <div class="card"><h3>الشهادة</h3>
-      <p class="muted">شروط الشهادة: سداد كامل المبلغ + الحضور + اجتياز الامتحان. (الحضور والامتحانات تأتي في المرحلة الثالثة)</p>
+      <p class="muted">شروط الشهادة: سداد كامل المبلغ + الحضور + اجتياز الامتحان.</p>
       <form class="f" id="cf">
+        <label class="full">الشهادة المطلوبة<select name="cert_body" ${canVerify() ? '' : 'disabled'}>${opts(L.cert, e.cert_body || (S.programs.find(p => p.id === e.program_id) || {}).cert_body || 'osia')}</select></label>
+        <label class="chk"><input type="checkbox" name="attendance_ok" ${e.attendance_ok ? 'checked' : ''} ${canVerify() ? '' : 'disabled'}> أكمل الحضور</label>
         <label class="chk"><input type="checkbox" name="exam_passed" ${e.exam_passed ? 'checked' : ''} ${canVerify() ? '' : 'disabled'}> اجتاز الامتحان</label>
         <label>رقم الشهادة<input name="certificate_no" value="${esc(e.certificate_no)}" ${canVerify() ? '' : 'disabled'}></label>
         <label>تاريخ الإصدار<input type="date" name="certificate_issued_at" value="${esc(e.certificate_issued_at)}" ${canVerify() ? '' : 'disabled'}></label>
-        ${canVerify() ? `<div class="full"><button class="btn primary" ${paidFull ? '' : 'disabled title="لم يكتمل الدفع"'}>حفظ بيانات الشهادة</button> ${paidFull ? '' : '<span class="muted">لا يمكن إصدار الشهادة قبل سداد كامل المبلغ</span>'}</div>` : ''}
+        ${canVerify() ? `<div class="full"><button class="btn primary">حفظ بيانات الشهادة</button> ${paidFull ? '' : '<span class="muted">لا يمكن تسجيل رقم الشهادة قبل سداد كامل المبلغ</span>'}</div>` : ''}
       </form></div>`;
 
   $('#ef').addEventListener('submit', async ev => {
@@ -731,23 +737,11 @@ async function viewEnrollment(main, id) {
   $('#cf').addEventListener('submit', async ev => {
     ev.preventDefault();
     const f = formData(ev.target);
-    const { error } = await sb.from('enrollments').update({ exam_passed: f.exam_passed, certificate_no: f.certificate_no, certificate_issued_at: f.certificate_issued_at }).eq('id', id);
+    if (f.certificate_no && !paidFull) return toast('لا يمكن تسجيل رقم الشهادة قبل سداد كامل المبلغ', true);
+    const { error } = await sb.from('enrollments').update({ cert_body: f.cert_body, attendance_ok: f.attendance_ok, exam_passed: f.exam_passed, certificate_no: f.certificate_no, certificate_issued_at: f.certificate_issued_at }).eq('id', id);
     if (!fail(error)) { toast('تم الحفظ'); route(); }
   });
-  $('#pay').onclick = () => modal('تسجيل دفعة مستلمة', `
-    <label>المبلغ بالدولار *<input type="number" step="0.01" min="0.01" name="amount" required value="${esc(Number(b.overdue) > 0 ? b.overdue : (Number(b.balance) > 0 ? b.balance : ''))}"></label>
-    <label>طريقة الدفع<select name="method">${opts(L.method, 'bank')}</select></label>
-    <label>تاريخ الدفع<input type="date" name="paid_at" value="${esc(today())}"></label>
-    <label>رقم الحوالة / المرجع<input name="reference"></label>
-    <label class="full">ملاحظات<textarea name="notes"></textarea></label>
-    ${canVerify() ? '<label class="chk full"><input type="checkbox" name="verified" checked> تم التأكد من وصول المبلغ</label>' : '<p class="muted full">سيتم تأكيد الدفعة من براءة أو الإدارة بعد التحقق من وصولها.</p>'}`,
-  async f => {
-    f.enrollment_id = id; f.amount = Number(f.amount);
-    if (!canVerify()) delete f.verified;
-    const { error } = await sb.from('payments').insert(f);
-    if (fail(error)) return false;
-    toast('تم تسجيل الدفعة'); route();
-  });
+  $('#pay').onclick = () => paymentForm(id, b);
   $('#addInst').onclick = () => modal('إضافة قسط', `
     <label>تاريخ الاستحقاق<input type="date" name="due_date" required value="${esc(addDays(today(), 30))}"></label>
     <label>المبلغ ($)<input type="number" step="0.01" min="0.01" name="amount" required></label>
@@ -899,6 +893,7 @@ async function viewInvoice(main, id) {
       <button class="btn primary" id="pdf">⬇ تنزيل PDF</button>
       <button class="btn" id="print">🖨 طباعة</button>
       ${l.phone ? `<button class="btn wa" id="wa">إرسال الفاتورة PDF واتساب</button>` : ''}
+      ${balance > 0 ? '<button class="btn green" id="payInv">✔ الطالب دفع — إصدار سند قبض</button>' : ''}
       <a class="btn" href="#/enrollment/${e.id}">رجوع</a></div>
     <p class="muted no-print" id="wahint">زر واتساب: على الهاتف تفتح قائمة المشاركة ومعها ملف الفاتورة، فاختر واتساب ثم الطالب. على الكمبيوتر يُنزَّل الملف وتُفتح محادثة الطالب، فاسحب الملف إلى المحادثة وأرسله.</p>
   <div class="iv" dir="ltr">
@@ -947,7 +942,7 @@ async function viewInvoice(main, id) {
         ${(inst || []).length > 1 ? `<div class="iv-mini">${hd('PAYMENT SCHEDULE', 'جدول الدفعات')}
           ${inst.map((i, n) => `<div class="kv"><span>Installment ${n + 1} · ${dmy(i.due_date)}</span><b>${usd(i.amount)}</b></div>`).join('')}</div>` : ''}
         ${(pays || []).length ? `<div class="iv-mini">${hd('PAYMENTS RECEIVED', 'الدفعات المستلمة')}
-          ${pays.map(p => `<div class="kv"><span>${esc(p.receipt_no)} · ${dmy(p.paid_at)}</span><b>${usd(p.amount)}</b></div>`).join('')}</div>` : ''}
+          ${pays.map(p => `<div class="kv"><span><a class="rcl" href="#/receipt/${p.id}">${esc(p.receipt_no)}</a> · ${dmy(p.paid_at)}</span><b>${usd(p.amount)}</b></div>`).join('')}</div>` : ''}
       </div>
       <div class="iv-sum">
         <div class="kv"><span>Subtotal</span><b>${usd(list)}</b></div>
@@ -973,40 +968,8 @@ async function viewInvoice(main, id) {
       <div class="small">This invoice was generated electronically and is valid without a signature.</div>
     </footer>
   </div>`;
-  $('#print').onclick = () => {
-    const t = document.title; document.title = pdfName;
-    window.print(); setTimeout(() => { document.title = t; }, 1500);
-  };
-  const fileName = `OSIA-${e.invoice_no}.pdf`;
-  // نجهّز الملف مسبقًا في الخلفية حتى يعمل زر المشاركة فورًا عند الضغط
-  let pdfP = null;
-  const getPdf = () => (pdfP ||= makeInvoicePdf($('.iv')).catch(err => { pdfP = null; throw err; }));
-  setTimeout(() => getPdf().catch(() => {}), 300);
-  const busy = async (b, fn) => {
-    const label = b.textContent; b.disabled = true; b.textContent = '⏳ جارٍ تجهيز الملف...';
-    try { await fn(); }
-    catch (err) { if (err && err.name === 'AbortError') return; console.error(err); toast('تعذّر إنشاء الملف، استخدم زر الطباعة واختر حفظ PDF', true); }
-    finally { b.disabled = false; b.textContent = label; }
-  };
-  $('#pdf').onclick = ev => busy(ev.currentTarget, async () => saveBlob(await getPdf(), fileName));
-  const wa = $('#wa');
-  if (wa) wa.onclick = ev => {
-    const mobile = matchMedia('(pointer:coarse)').matches;
-    // على الكمبيوتر نفتح نافذة المحادثة فورًا (قبل الانتظار) حتى لا يحجبها المتصفح
-    const win = mobile ? null : window.open('about:blank', '_blank');
-    busy(ev.currentTarget, async () => {
-      const blob = await getPdf();
-      const file = new File([blob], fileName, { type: 'application/pdf' });
-      if (mobile && navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ files: [file], text: waText });
-        return;
-      }
-      saveBlob(blob, fileName);
-      const url = waLink(l.phone, waText);
-      if (win) win.location.href = url; else window.open(url, '_blank');
-      toast(`نُزّل الملف ${fileName}. اسحبه إلى محادثة الطالب في واتساب وأرسله.`);
-    }).catch(() => {});
-  };
+  bindDocActions({ node: $('.iv'), fileName: `OSIA-${e.invoice_no}.pdf`, printTitle: pdfName, phone: l.phone, waText });
+  if ($('#payInv')) $('#payInv').onclick = () => paymentForm(e.id, b);
 }
 
 
@@ -1086,11 +1049,74 @@ async function viewAdAccounts(main) {
       { t: '', f: r => `<button class="btn sm primary" data-up="${r.id}">تحديث</button> <button class="btn sm" data-log="${r.id}">السجل</button> <button class="btn sm" data-edit="${r.id}">تعديل</button>` }
     ], rows)}`;
 
+  // ===== تكلفة التسجيل: صرف الإعلانات مقابل العملاء والتسجيلات لكل برنامج =====
+  const AF = S.adCostF || (S.adCostF = { from: today().slice(0, 8) + '01', to: today() });
+  const costBox = document.createElement('div');
+  costBox.innerHTML = `<h2 style="margin-top:22px">تكلفة التسجيل لكل برنامج</h2>
+    <div class="filters"><label>من <input type="date" id="acFrom" value="${esc(AF.from)}"></label><label>إلى <input type="date" id="acTo" value="${esc(AF.to)}"></label>
+      <button class="btn sm" id="acMonth">هذا الشهر</button><button class="btn sm" id="acLast">الشهر الماضي</button></div>
+    <div id="acBody"><div class="empty">جارٍ الحساب…</div></div>`;
+  main.appendChild(costBox);
+  const setAF = (a, b2) => { AF.from = a; AF.to = b2; route(); };
+  $('#acFrom').onchange = ev => setAF(ev.target.value || AF.from, AF.to);
+  $('#acTo').onchange = ev => setAF(AF.from, ev.target.value || AF.to);
+  $('#acMonth').onclick = () => setAF(today().slice(0, 8) + '01', today());
+  $('#acLast').onclick = () => { const f1 = addDays(today().slice(0, 8) + '01', -1); setAF(f1.slice(0, 8) + '01', f1); };
+  (async () => {
+    const toTs = addDays(AF.to, 1);
+    const [{ data: lg }, { data: ens }, { data: lds }] = await Promise.all([
+      sb.from('ad_account_log').select('account_id,program_id,daily_spend').gte('log_date', AF.from).lte('log_date', AF.to),
+      sb.from('enrollments').select('program_id,agreed_price,status').gte('created_at', AF.from).lt('created_at', toTs),
+      sb.from('leads').select('program_id').gte('created_at', AF.from).lt('created_at', toTs)
+    ]);
+    const P = {};
+    const g = id => (P[id || '-'] ||= { id, spend: 0, leads: 0, regs: 0, rev: 0, acc: {} });
+    (lg || []).forEach(x => { const o = g(x.program_id); o.spend += Number(x.daily_spend || 0); o.acc[x.account_id] = (o.acc[x.account_id] || 0) + Number(x.daily_spend || 0); });
+    (ens || []).filter(x => !['refunded', 'withdrawn'].includes(x.status)).forEach(x => { const o = g(x.program_id); o.regs++; o.rev += Number(x.agreed_price || 0); });
+    (lds || []).forEach(x => { if (x.program_id) g(x.program_id).leads++; });
+    const progs = Object.values(P).filter(o => o.spend > 0 || o.regs > 0).sort((a, b2) => b2.spend - a.spend);
+    // نصيب كل حساب من التسجيلات حسب نسبة صرفه على البرنامج
+    const A = {};
+    progs.forEach(o => Object.entries(o.acc).forEach(([aid, sp]) => {
+      const x = (A[aid] ||= { spend: 0, regs: 0, progs: new Set() });
+      x.spend += sp; x.regs += o.spend > 0 ? o.regs * sp / o.spend : 0; if (o.id) x.progs.add(o.id);
+    }));
+    const accRows = rows.filter(r => A[r.id]).map(r => ({ ...r, ...A[r.id] })).sort((a, b2) => (a.regs ? a.spend / a.regs : 1e9) - (b2.regs ? b2.spend / b2.regs : 1e9));
+    const cpr = (sp, n) => !(sp > 0) ? '—' : n > 0 ? money(Math.round(sp / n * 100) / 100) : (sp > 0 ? '<span class="badge b-bad">لا تسجيلات</span>' : '—');
+    const tot = progs.reduce((s2, o) => ({ spend: s2.spend + o.spend, regs: s2.regs + o.regs, rev: s2.rev + o.rev }), { spend: 0, regs: 0, rev: 0 });
+    $('#acBody').innerHTML = `<div class="grid k4" style="margin-bottom:12px">
+        <div class="kpi red"><div class="n">${money(tot.spend)}</div><div class="l">صرف الإعلانات المسجّل في الفترة</div></div>
+        <div class="kpi"><div class="n">${tot.regs}</div><div class="l">تسجيلات جديدة</div></div>
+        <div class="kpi orange"><div class="n">${cpr(tot.spend, tot.regs)}</div><div class="l">متوسط تكلفة التسجيل</div></div>
+        <div class="kpi green"><div class="n">${tot.spend > 0 ? (Math.round(tot.rev / tot.spend * 10) / 10) + 'x' : '—'}</div><div class="l">العائد مقابل كل دولار إعلان (${money(tot.rev)} مبيعات)</div></div>
+      </div>
+      <p class="muted">الصرف هنا هو مجموع ما سجّلته بزر «تحديث» في الأيام المحددة، لذلك سجّل الصرف كل يوم حتى يكون الرقم دقيقًا. التسجيلات = الفواتير الجديدة في الفترة نفسها للبرنامج نفسه.</p>
+      ${table([
+        { t: 'البرنامج', f: o => o.id ? esc(progName(o.id)) : '<span class="muted">حساب بلا برنامج محدد</span>' },
+        { t: 'الصرف', num: true, f: o => money(o.spend) },
+        { t: 'عملاء جدد', num: true, f: o => o.leads },
+        { t: 'تكلفة العميل', num: true, f: o => o.leads && o.spend > 0 ? money(Math.round(o.spend / o.leads * 100) / 100) : '—' },
+        { t: 'تسجيلات', num: true, f: o => o.regs },
+        { t: 'تكلفة التسجيل', num: true, f: o => cpr(o.spend, o.regs) },
+        { t: 'المبيعات', num: true, f: o => money(o.rev) },
+        { t: 'العائد', num: true, f: o => o.spend > 0 ? `<span class="badge ${o.rev >= o.spend * 2 ? 'b-ok' : o.rev >= o.spend ? 'b-waiting' : 'b-bad'}">${Math.round(o.rev / o.spend * 10) / 10}x</span>` : '—' }
+      ], progs)}
+      <h2>حسب الحساب الإعلاني</h2>
+      ${table([
+        { t: 'الحساب', f: r => `<b dir="ltr">${esc(r.name)}</b>` },
+        { t: 'البرامج التي أعلن عنها', f: r => [...r.progs].map(id => esc(progName(id))).join('، ') || '—' },
+        { t: 'الصرف', num: true, f: r => money(r.spend) },
+        { t: 'نصيبه من التسجيلات', num: true, f: r => Math.round(r.regs * 10) / 10 },
+        { t: 'تكلفة التسجيل', num: true, f: r => cpr(r.spend, r.regs) }
+      ], accRows)}
+      <p class="muted">إذا أعلن أكثر من حساب عن البرنامج نفسه، تُقسم تسجيلات البرنامج بينها حسب نسبة صرف كل حساب. الأرخص تكلفة في الأعلى.</p>`;
+  })().catch(err => { console.error(err); $('#acBody').innerHTML = `<div class="warn">تعذّر حساب التكلفة: ${esc(err.message)}</div>`; });
+
   const norm = t => String(t || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim();
   const adq = $('#adq');
   adq.oninput = () => {
     const q = norm(adq.value); let n = 0;
-    $$('tbody tr', main).forEach((tr, i) => {
+    $$('tbody tr', main.querySelector('.table-wrap')).forEach((tr, i) => {
       const r = rows[i];
       const hit = !q || norm(r.name + ' ' + (r.program_id ? progName(r.program_id) : '') + ' ' + (r.notes || '')).includes(q);
       tr.style.display = hit ? '' : 'none'; if (hit) n++;
@@ -1185,6 +1211,41 @@ const CHAT_CLS = { registered: 'ok', reserved: 'reserved', interested: 'interest
 const chatBadge = r => `<span class="badge b-${CHAT_CLS[r] || 'new'}">${esc(CHAT_RESULT[r] || r)}</span>`;
 const hhmm = t => t ? new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: CFG.TIMEZONE || 'Asia/Amman' }) : '';
 
+// النتائج التي تحتاج متابعة: تُنشئ/تحدّث ملف العميل وتضع موعد متابعة يظهر في «مهامي اليوم»
+const CHAT_FOLLOW = ['interested', 'price', 'time', 'reserved', 'info', 'no_reply'];
+const CHAT_LEAD_STATUS = { interested: 'interested', price: 'interested', time: 'interested', reserved: 'reserved', info: 'contacted', no_reply: 'contacted', not_interested: 'not_interested' };
+const CHAT_SOURCE = { whatsapp: 'whatsapp', messenger: 'messenger', instagram: 'instagram', call: 'other', other: 'other' };
+
+async function linkChatToLead(f) {
+  const digits = String(f.phone || '').replace(/\D/g, '');
+  if (digits.length < 7) return null;
+  const tail = digits.slice(-9);
+  const { data: found } = await sb.from('leads').select('id,status,program_id,full_name').ilike('phone', `%${tail}%`).order('created_at', { ascending: false }).limit(1);
+  let lead = found && found[0];
+  const status = CHAT_LEAD_STATUS[f.result];
+  const objection = f.result === 'price' ? 'price' : f.result === 'time' ? 'time' : null;
+  if (!lead) {
+    if (!CHAT_FOLLOW.includes(f.result)) return null;
+    const ins = { full_name: f.contact_name, phone: f.phone, program_id: f.program_id, source: CHAT_SOURCE[f.channel] || 'other', status: status || 'contacted', owner_id: S.me.id };
+    if (objection) ins.objection = objection;
+    const { data, error } = await sb.from('leads').insert(ins).select('id').single();
+    if (error) { console.error(error); return null; }
+    lead = data;
+  } else {
+    const patch = {};
+    if (status && !['enrolled'].includes(lead.status) && !(lead.status === 'reserved' && status !== 'not_interested')) patch.status = status;
+    if (objection) patch.objection = objection;
+    if (!lead.program_id && f.program_id) patch.program_id = f.program_id;
+    if (!lead.full_name && f.contact_name) patch.full_name = f.contact_name;
+    if (Object.keys(patch).length) await sb.from('leads').update(patch).eq('id', lead.id);
+  }
+  await sb.from('follow_ups').insert({
+    lead_id: lead.id, channel: f.channel, result: CHAT_RESULT[f.result], notes: f.notes,
+    next_follow_up: f.result === 'not_interested' ? null : f.next_follow_up
+  });
+  return lead.id;
+}
+
 function chatForm(c, onDone) {
   const isNew = !c.id;
   const form = modal(isNew ? 'محادثة جديدة' : 'تعديل المحادثة', `
@@ -1194,17 +1255,29 @@ function chatForm(c, onDone) {
     <label>الهاتف<input name="phone" dir="ltr" value="${esc(c.phone || '')}"></label>
     <label class="full">الدورة / الدبلوم الذي سأل عنه<select name="program_id">${programOpts(c.program_id, '— غير محدد —')}</select></label>
     <label>التاريخ<input type="date" name="log_date" value="${esc(c.log_date || today())}"></label>
+    ${isNew ? `<label id="nfWrap">موعد المتابعة القادمة<input type="date" name="next_follow_up" value="${esc(addDays(today(), 1))}"></label>` : ''}
     <label class="full">ملاحظات<textarea name="notes" placeholder="مثال: سأل عن التقسيط، سيرد بعد الراتب">${esc(c.notes || '')}</textarea></label>
-    ${isNew ? '<label class="chk full"><input type="checkbox" name="again" checked> بعد الحفظ افتح محادثة جديدة مباشرة</label>' : ''}`,
+    ${isNew ? `<p class="muted full" id="nfHint">إذا كتبت الهاتف وكانت النتيجة تحتاج متابعة، يُضاف العميل تلقائيًا إلى «العملاء والمتابعات» ويظهر في «مهامي اليوم» بموعد المتابعة.</p>
+      <label class="chk full"><input type="checkbox" name="again" checked> بعد الحفظ افتح محادثة جديدة مباشرة</label>` : ''}`,
   async f => {
     const again = f.again; delete f.again;
+    if (isNew) {
+      if (CHAT_FOLLOW.includes(f.result) && !f.phone && !confirm('لم تكتب رقم الهاتف، لذلك لن يُضاف العميل إلى المتابعات. هل تريد الحفظ هكذا؟')) return false;
+      if (f.phone) f.lead_id = await linkChatToLead(f);
+      if (!CHAT_FOLLOW.includes(f.result)) f.next_follow_up = null;
+    }
     const q = isNew ? sb.from('chat_logs').insert(f) : sb.from('chat_logs').update(f).eq('id', c.id);
     const { error } = await q;
     if (fail(error)) return false;
-    toast('تم الحفظ');
+    toast(f.lead_id ? 'تم الحفظ، وأُضيف العميل إلى المتابعات' : 'تم الحفظ');
     onDone();
     if (isNew && again) setTimeout(() => chatForm({ channel: f.channel, program_id: f.program_id, log_date: f.log_date }, onDone), 50);
   });
+  if (isNew) {
+    const sel = $('select[name=result]', form), wrap = $('#nfWrap', form);
+    const sync = () => { wrap.style.display = !sel.value || CHAT_FOLLOW.includes(sel.value) ? '' : 'none'; };
+    sel.addEventListener('change', sync); sync();
+  }
   return form;
 }
 
@@ -1225,7 +1298,7 @@ function chatTable(rows, withStaff) {
   return table([
     ...(withStaff ? [{ t: 'الموظف', f: r => esc(staffName(r.staff_id)) }] : []),
     { t: 'التاريخ', f: r => `${esc(r.log_date)} <span class="muted">${hhmm(r.created_at)}</span>` },
-    { t: 'العميل', f: r => esc(r.contact_name || '—') + (r.phone ? `<br><span class="muted" dir="ltr">${esc(r.phone)}</span>` : '') },
+    { t: 'العميل', f: r => (r.lead_id ? `<a href="#/lead/${r.lead_id}">${esc(r.contact_name || 'ملف العميل')}</a>` : esc(r.contact_name || '—')) + (r.phone ? `<br><span class="muted" dir="ltr">${esc(r.phone)}</span>` : '') },
     { t: 'القناة', f: r => esc(L.channel[r.channel] || r.channel) },
     { t: 'البرنامج', f: r => esc(r.program_id ? progName(r.program_id) : '—') },
     { t: 'النتيجة', f: r => chatBadge(r.result) },
@@ -1308,6 +1381,277 @@ async function viewAdminDaily(main) {
   $('#dStaff').onchange = e => { F.staff = e.target.value; route(); };
   $$('[data-only]', main).forEach(b => b.onclick = () => { F.staff = b.dataset.only; route(); });
   bindChatRows(main, rows);
+}
+
+
+/* ---------------------------------------------------------------------
+   أدوات مشتركة لملفات PDF (الفاتورة وسند القبض): تنزيل، طباعة، واتساب
+   --------------------------------------------------------------------- */
+function bindDocActions({ node, fileName, printTitle, phone, waText }) {
+  $('#print').onclick = () => {
+    const t = document.title; document.title = printTitle;
+    window.print(); setTimeout(() => { document.title = t; }, 1500);
+  };
+  // نجهّز الملف مسبقًا في الخلفية حتى يعمل زر المشاركة فورًا عند الضغط
+  let pdfP = null;
+  const getPdf = () => (pdfP ||= makeInvoicePdf(node).catch(err => { pdfP = null; throw err; }));
+  setTimeout(() => getPdf().catch(() => {}), 300);
+  const busy = async (b, fn) => {
+    const label = b.textContent; b.disabled = true; b.textContent = '⏳ جارٍ تجهيز الملف...';
+    try { await fn(); }
+    catch (err) { if (err && err.name === 'AbortError') return; console.error(err); toast('تعذّر إنشاء الملف، استخدم زر الطباعة واختر حفظ PDF', true); }
+    finally { b.disabled = false; b.textContent = label; }
+  };
+  $('#pdf').onclick = ev => busy(ev.currentTarget, async () => saveBlob(await getPdf(), fileName));
+  const wa = $('#wa');
+  if (wa) wa.onclick = ev => {
+    const mobile = matchMedia('(pointer:coarse)').matches;
+    // على الكمبيوتر نفتح نافذة المحادثة فورًا (قبل الانتظار) حتى لا يحجبها المتصفح
+    const win = mobile ? null : window.open('about:blank', '_blank');
+    busy(ev.currentTarget, async () => {
+      const blob = await getPdf();
+      const file = new File([blob], fileName, { type: 'application/pdf' });
+      if (mobile && navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], text: waText });
+        return;
+      }
+      saveBlob(blob, fileName);
+      const url = waLink(phone, waText);
+      if (win) win.location.href = url; else window.open(url, '_blank');
+      toast(`نُزّل الملف ${fileName}. اسحبه إلى محادثة الطالب في واتساب وأرسله.`);
+    }).catch(() => {});
+  };
+}
+
+const usd2 = n => '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const dmy2 = d => { if (!d) return '—'; const [y, m, dd] = String(d).slice(0, 10).split('-'); return `${dd}/${m}/${y}`; };
+
+// المبلغ بالكلمات (إنجليزي) للسند
+function amountWords(n) {
+  const a = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+  const t = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+  const w = x => x < 20 ? a[x] : x < 100 ? t[Math.floor(x / 10)] + (x % 10 ? '-' + a[x % 10] : '')
+    : x < 1000 ? a[Math.floor(x / 100)] + ' Hundred' + (x % 100 ? ' and ' + w(x % 100) : '')
+    : w(Math.floor(x / 1000)) + ' Thousand' + (x % 1000 ? (x % 1000 < 100 ? ' and ' : ' ') + w(x % 1000) : '');
+  const d = Math.floor(Number(n) || 0), c = Math.round(((Number(n) || 0) - d) * 100);
+  return (d ? w(d) : 'Zero') + ' US Dollar' + (d === 1 ? '' : 's') + (c ? ' and ' + w(c) + ' Cent' + (c === 1 ? '' : 's') : '') + ' Only';
+}
+
+/* تسجيل دفعة (مشترك بين صفحة التسجيل وصفحة الفاتورة). بعد الحفظ يفتح سند القبض */
+function paymentForm(enrollmentId, b) {
+  const suggest = Number(b.overdue) > 0 ? b.overdue : (Number(b.balance) > 0 ? b.balance : '');
+  modal('تسجيل دفعة مستلمة', `
+    <label>المبلغ بالدولار *<input type="number" step="0.01" min="0.01" name="amount" required value="${esc(suggest)}"></label>
+    <label>طريقة الدفع<select name="method">${opts(L.method, 'bank')}</select></label>
+    <label>تاريخ الدفع<input type="date" name="paid_at" value="${esc(today())}"></label>
+    <label>رقم الحوالة / المرجع<input name="reference"></label>
+    <label class="full">ملاحظات<textarea name="notes"></textarea></label>
+    ${canVerify() ? '<label class="chk full"><input type="checkbox" name="verified" checked> تم التأكد من وصول المبلغ</label>' : '<p class="muted full">سيتم تأكيد الدفعة من براءة أو الإدارة بعد التحقق من وصولها.</p>'}
+    ${canVerify() ? '<p class="muted full">بعد الحفظ يُفتح <b>سند القبض</b> جاهزًا للتنزيل والإرسال للطالب.</p>' : ''}`,
+  async f => {
+    f.enrollment_id = enrollmentId; f.amount = Number(f.amount);
+    if (!canVerify()) delete f.verified;
+    const { data, error } = await sb.from('payments').insert(f).select('id').single();
+    if (fail(error)) return false;
+    toast('تم تسجيل الدفعة');
+    if (canVerify() && data) location.hash = '#/receipt/' + data.id; else route();
+  }, 'حفظ وإصدار سند القبض');
+}
+
+/* سند القبض بشعار أوسيا */
+async function viewReceipt(main, payId) {
+  if (!canVerify()) { main.innerHTML = '<div class="warn">سند القبض متاح للإدارة وبراءة فقط.</div>'; return; }
+  const { data: p, error } = await sb.from('payments').select('*').eq('id', payId).single();
+  if (fail(error)) return;
+  const [{ data: e }, { data: pays }, { data: inst }] = await Promise.all([
+    sb.from('enrollments').select('*, leads(full_name,phone,country,city)').eq('id', p.enrollment_id).single(),
+    sb.from('payments').select('id,amount,paid_at,created_at,receipt_no').eq('enrollment_id', p.enrollment_id).order('paid_at').order('created_at'),
+    sb.from('installments').select('*').eq('enrollment_id', p.enrollment_id).order('due_date')
+  ]);
+  const l = e.leads || {}, st = S.settings;
+  const prog = S.programs.find(x => x.id === e.program_id) || {};
+  const total = Number(e.agreed_price || 0);
+  // المدفوع حتى هذا السند (وليس حتى اليوم) حتى يبقى السند صحيحًا عند إعادة طباعته لاحقًا
+  const idx = (pays || []).findIndex(x => x.id === p.id);
+  const upto = (pays || []).slice(0, idx + 1);
+  const before = upto.slice(0, -1).reduce((s, x) => s + Number(x.amount), 0);
+  const paidNow = before + Number(p.amount);
+  const remain = Math.max(total - paidNow, 0);
+  const full = remain <= 0.004;
+  // القسط القادم: أول قسط لم يغطّه المدفوع
+  let acc = 0, nextDue = null;
+  for (const i of inst || []) { acc += Number(i.amount); if (acc > paidNow + 0.004) { nextDue = i.due_date; break; } }
+  const contact = String(st.academy_contact || '').split('\n').filter(Boolean);
+  const hd = (en, ar) => `<div class="h"><span>${en}</span><span class="har" dir="rtl">${ar}</span></div>`;
+  const goodEn = n => n && /^[A-Za-z]/.test(n) && !/[()]/.test(n) && n.trim().split(/\s+/).length >= 2;
+  const waText = `مرحبًا ${l.full_name} 🌷\nسند قبض من أكاديمية أوسيا رقم ${p.receipt_no}\nاستلمنا منكم: ${usd2(p.amount)}\nعن: ${prog.name_ar || ''}\n` +
+    (full ? 'تم سداد كامل المبلغ، شكرًا لكم ✅' : `المدفوع حتى الآن: ${usd2(paidNow)}\nالمتبقي: ${usd2(remain)}${nextDue ? `\nموعد الدفعة القادمة: ${dmy2(nextDue)}` : ''}`) +
+    '\n\nمرفق ملف السند PDF.';
+
+  main.innerHTML = `<div class="actions no-print" style="margin-bottom:12px">
+      <button class="btn primary" id="pdf">⬇ تنزيل PDF</button>
+      <button class="btn" id="print">🖨 طباعة</button>
+      ${l.phone ? `<button class="btn wa" id="wa">إرسال السند PDF واتساب</button>` : ''}
+      ${isAdmin() ? `<a class="btn" href="#/invoice/${e.id}">الفاتورة</a>` : ''}
+      <a class="btn" href="#/enrollment/${e.id}">رجوع</a></div>
+    ${p.verified ? '' : '<div class="warn no-print">هذه الدفعة لم تُؤكَّد بعد. تأكد من وصول المبلغ قبل إرسال السند للطالب.</div>'}
+  <div class="iv rc" dir="ltr">
+    <header class="iv-head">
+      <div class="iv-shape"></div>
+      <div class="iv-brand">
+        <img class="iv-logo" src="img/logo.png?v=1" alt="OSIA">
+        <div><div class="iv-org">Open Skies International Academy</div>
+          <div class="iv-org-ar" dir="rtl">${esc(st.academy_name_ar || 'أكاديمية أوسيا')}</div>
+          <div class="iv-contact">${contact.map(c => `<span>${esc(c)}</span>`).join('')}<span>osia-edu.com</span></div></div>
+      </div>
+      <div class="iv-title"><div class="t">RECEIPT</div><div class="ar" dir="rtl">سند قبض</div><div class="no">${esc(p.receipt_no)}</div></div>
+    </header>
+
+    <section class="iv-info">
+      <div class="iv-card">
+        ${hd('RECEIVED FROM', 'استلمنا من')}
+        <div class="name" dir="auto">${esc(l.full_name)}</div>
+        ${l.country || l.city ? `<div class="line" dir="auto">${esc([l.country, l.city].filter(Boolean).join(' - '))}</div>` : ''}
+        <div class="line"><bdi dir="ltr">${esc(l.phone)}</bdi></div>
+      </div>
+      <div class="iv-card">
+        ${hd('RECEIPT DETAILS', 'تفاصيل السند')}
+        <div class="kv"><span>Receipt No.</span><b>${esc(p.receipt_no)}</b></div>
+        <div class="kv"><span>Payment Date</span><b>${dmy2(p.paid_at)}</b></div>
+        <div class="kv"><span>Invoice No.</span><b>${esc(e.invoice_no)}</b></div>
+        <div class="kv"><span>Method</span><b>${esc({ bank: 'Bank Transfer', western_union: 'Western Union', moneygram: 'MoneyGram', paypal: 'PayPal', exchange: 'Money Transfer', cash: 'Cash', other: 'Other' }[p.method] || p.method)}</b></div>
+        ${p.reference ? `<div class="kv"><span>Reference</span><b dir="ltr">${esc(p.reference)}</b></div>` : ''}
+      </div>
+    </section>
+
+    <section class="rc-amount">
+      <div class="rc-amt-l">
+        <div class="lbl"><span>AMOUNT RECEIVED</span><span class="har" dir="rtl">المبلغ المستلم</span></div>
+        <div class="big">${usd2(p.amount)}</div>
+        <div class="words">${esc(amountWords(p.amount))}</div>
+      </div>
+      <div class="rc-for">
+        <div class="lbl"><span>FOR</span><span class="har" dir="rtl">وذلك عن</span></div>
+        <div class="pn" dir="rtl">${esc(prog.name_ar || '—').replace(/\(([A-Za-z0-9 &;\/\-\.]+)\)/g, '<bdi dir="ltr" class="nw">($1)</bdi>')}</div>
+        ${goodEn(prog.name_en) ? `<div class="pa">${esc(prog.name_en)}</div>` : ''}
+      </div>
+    </section>
+
+    <section class="iv-sum-row">
+      <div class="iv-left">
+        <div class="rc-status ${full ? 'full' : 'part'}">
+          ${full ? `<div class="s-en">PAID IN FULL</div><div class="s-ar" dir="rtl">تم سداد كامل المبلغ</div>`
+                 : `<div class="s-en">PARTIAL PAYMENT</div><div class="s-ar" dir="rtl">دفعة جزئية — المتبقي على الطالب <b dir="ltr">${usd2(remain)}</b></div>
+                    ${nextDue ? `<div class="s-next" dir="rtl">موعد الدفعة القادمة: <b dir="ltr">${dmy2(nextDue)}</b></div>` : ''}`}
+        </div>
+        ${upto.length > 1 ? `<div class="iv-mini">${hd('PAYMENT HISTORY', 'سجل الدفعات')}
+          ${upto.map(x => `<div class="kv ${x.id === p.id ? 'cur' : ''}"><span>${esc(x.receipt_no)} · ${dmy2(x.paid_at)}</span><b>${usd2(x.amount)}</b></div>`).join('')}</div>` : ''}
+      </div>
+      <div class="iv-sum">
+        <div class="kv"><span>Program Fee</span><b>${usd2(total)}</b></div>
+        ${before > 0 ? `<div class="kv"><span>Previously Paid</span><b>${usd2(before)}</b></div>` : ''}
+        <div class="kv total"><span>This Payment</span><b>${usd2(p.amount)}</b></div>
+        <div class="kv"><span>Total Paid</span><b>${usd2(paidNow)}</b></div>
+        <div class="kv due ${full ? 'zero' : ''}"><span>Remaining Balance</span><b>${usd2(remain)}</b></div>
+      </div>
+    </section>
+
+    <section class="rc-sign">
+      <div><div class="ln"></div><div class="cap">Received by / المستلم: ${esc(staffName(p.created_by))}</div></div>
+      <div class="stamp">OSIA<small>RECEIVED</small></div>
+    </section>
+
+    <footer class="iv-foot">
+      <div class="thanks">Thank you for choosing OSIA</div><div class="thanks-ar" dir="rtl">شكرًا لاختياركم أكاديمية أوسيا</div>
+      <div class="small">This receipt was generated electronically and is valid without a signature.</div>
+    </footer>
+  </div>`;
+  bindDocActions({ node: $('.iv'), fileName: `OSIA-${p.receipt_no}.pdf`, printTitle: `${p.receipt_no} - ${l.full_name}`, phone: l.phone, waText });
+}
+
+/* ---------------------------------------------------------------------
+   تقرير الشهادات (لبراءة والإدارة): من يستحق الشهادة حسب جهة الشهادة
+   الشروط: سداد كامل + حضور + اجتياز الامتحان
+   --------------------------------------------------------------------- */
+async function viewCertificates(main) {
+  if (!canVerify()) { main.innerHTML = '<div class="warn">هذه الصفحة لبراءة والإدارة فقط.</div>'; return; }
+  const F = S.certF || (S.certF = { body: '', tab: 'ready', q: '' });
+  const [{ data: ens, error }, { data: bals }, { data: cs }] = await Promise.all([
+    sb.from('enrollments').select('id,invoice_no,program_id,cohort_id,status,cert_body,attendance_ok,exam_passed,certificate_no,certificate_issued_at,agreed_price,leads(full_name,phone,country)')
+      .in('status', ['active', 'completed']).order('created_at', { ascending: false }).limit(3000),
+    sb.from('enrollment_balances').select('enrollment_id,paid,balance'),
+    sb.from('cohorts').select('id,title,start_date')
+  ]);
+  if (fail(error)) return;
+  const bal = Object.fromEntries((bals || []).map(x => [x.enrollment_id, x]));
+  const cname = id => { const c = (cs || []).find(x => x.id === id); return c ? (c.title || '') + (c.start_date ? ' ' + c.start_date : '') : '—'; };
+  const rows = ens.map(e => {
+    const prog = S.programs.find(p => p.id === e.program_id) || {};
+    const body = e.cert_body || prog.cert_body || 'osia';
+    const b = bal[e.id] || { paid: 0, balance: e.agreed_price };
+    const paid = Number(b.balance) <= 0.004;
+    const missing = [!paid && `دفع (متبقي ${money(b.balance)})`, !e.attendance_ok && 'الحضور', !e.exam_passed && 'الامتحان'].filter(Boolean);
+    const state = e.certificate_no ? 'issued' : missing.length ? 'pending' : 'ready';
+    return { ...e, body, paid, missing, state, balance: b.balance };
+  });
+  const inBody = rows.filter(r => !F.body || r.body === F.body);
+  const qn = F.q.trim().toLowerCase();
+  const shown = inBody.filter(r => r.state === F.tab && (!qn || ((r.leads?.full_name || '') + ' ' + (r.leads?.phone || '') + ' ' + r.invoice_no + ' ' + progName(r.program_id)).toLowerCase().includes(qn)));
+  const cnt = s => inBody.filter(r => r.state === s).length;
+  const byBody = Object.keys(L.cert).map(k => {
+    const x = rows.filter(r => r.body === k);
+    return { k, ready: x.filter(r => r.state === 'ready').length, pending: x.filter(r => r.state === 'pending').length, issued: x.filter(r => r.state === 'issued').length };
+  });
+  main.innerHTML = `<div class="head"><h1>الشهادات</h1><button class="btn" id="csv">تصدير القائمة (Excel)</button></div>
+    <p class="muted">شروط الشهادة: <b>سداد كامل المبلغ + الحضور + اجتياز الامتحان</b>. جهة الشهادة تؤخذ من البرنامج، ويمكن تغييرها لكل طالب من صفحة تسجيله.</p>
+    ${table([
+      { t: 'جهة الشهادة', f: x => `<a href="javascript:void 0" data-body="${x.k}"><b>${esc(L.cert[x.k])}</b></a>` },
+      { t: 'جاهزون للإصدار', num: true, f: x => x.ready ? `<span class="badge b-ok">${x.ready}</span>` : '0' },
+      { t: 'ينقصهم شرط', num: true, f: x => x.pending },
+      { t: 'صدرت شهاداتهم', num: true, f: x => x.issued }
+    ], byBody)}
+    <div class="filters" style="margin-top:14px">
+      <select id="cb">${opts(L.cert, F.body, 'كل جهات الشهادات')}</select>
+      <input id="cq" type="search" placeholder="🔍 بحث بالاسم أو الهاتف أو الفاتورة" value="${esc(F.q)}">
+    </div>
+    <div class="tabs">
+      <button class="btn ${F.tab === 'ready' ? 'primary' : ''}" data-tab="ready">✅ جاهزون للإصدار (${cnt('ready')})</button>
+      <button class="btn ${F.tab === 'pending' ? 'primary' : ''}" data-tab="pending">⏳ ينقصهم شرط (${cnt('pending')})</button>
+      <button class="btn ${F.tab === 'issued' ? 'primary' : ''}" data-tab="issued">🎓 صدرت (${cnt('issued')})</button>
+    </div>
+    ${table([
+      { t: 'الطالب', f: r => `<a href="#/enrollment/${r.id}"><b>${esc(r.leads?.full_name || '—')}</b></a><br><span class="muted" dir="ltr">${esc(r.leads?.phone || '')}</span>` },
+      { t: 'البرنامج', f: r => esc(progName(r.program_id)) + `<br><span class="muted">${esc(cname(r.cohort_id))}</span>` },
+      { t: 'الشهادة المطلوبة', f: r => esc(L.cert[r.body] || r.body) },
+      { t: 'الدفع', f: r => r.paid ? '<span class="badge b-ok">كامل</span>' : `<span class="badge b-bad">متبقي ${money(r.balance)}</span>` },
+      { t: 'الحضور', f: r => `<label class="chk"><input type="checkbox" data-att="${r.id}" ${r.attendance_ok ? 'checked' : ''}> حضر</label>` },
+      { t: 'الامتحان', f: r => `<label class="chk"><input type="checkbox" data-exam="${r.id}" ${r.exam_passed ? 'checked' : ''}> نجح</label>` },
+      { t: F.tab === 'issued' ? 'الشهادة' : 'الإجراء', f: r => r.state === 'issued' ? `${esc(r.certificate_no)}<br><span class="muted">${esc(r.certificate_issued_at || '')}</span>`
+          : r.state === 'ready' ? `<button class="btn sm green" data-issue="${r.id}">تسجيل إصدار الشهادة</button>`
+          : `<span class="muted">ينقصه: ${esc(r.missing.join('، '))}</span>` }
+    ], shown)}`;
+  $('#cb').onchange = ev => { F.body = ev.target.value; route(); };
+  let t; $('#cq').oninput = ev => { clearTimeout(t); t = setTimeout(() => { F.q = ev.target.value; route(); }, 400); };
+  $$('[data-body]', main).forEach(a => a.onclick = () => { F.body = a.dataset.body; route(); });
+  $$('[data-tab]', main).forEach(b => b.onclick = () => { F.tab = b.dataset.tab; route(); });
+  const upd = async (id, patch) => { const { error } = await sb.from('enrollments').update(patch).eq('id', id); if (!fail(error)) { toast('تم الحفظ'); route(); } };
+  $$('[data-att]', main).forEach(c => c.onchange = () => upd(c.dataset.att, { attendance_ok: c.checked }));
+  $$('[data-exam]', main).forEach(c => c.onchange = () => upd(c.dataset.exam, { exam_passed: c.checked }));
+  $$('[data-issue]', main).forEach(b => b.onclick = () => {
+    const r = rows.find(x => x.id === b.dataset.issue);
+    modal('إصدار شهادة: ' + (r.leads?.full_name || ''), `
+      <p class="full muted">${esc(L.cert[r.body])} — ${esc(progName(r.program_id))}</p>
+      <label>رقم الشهادة *<input name="certificate_no" required></label>
+      <label>تاريخ الإصدار<input type="date" name="certificate_issued_at" value="${esc(today())}"></label>`,
+    async f => {
+      const { error } = await sb.from('enrollments').update({ ...f, status: 'completed' }).eq('id', r.id);
+      if (fail(error)) return false;
+      toast('تم تسجيل إصدار الشهادة'); route();
+    });
+  });
+  $('#csv').onclick = () => csvDownload(`OSIA-certificates-${F.tab}.csv`,
+    ['الطالب', 'الهاتف', 'الدولة', 'البرنامج', 'الدفعة', 'جهة الشهادة', 'الدفع', 'الحضور', 'الامتحان', 'رقم الشهادة', 'تاريخ الإصدار', 'الفاتورة'],
+    shown.map(r => [r.leads?.full_name, r.leads?.phone, r.leads?.country, progName(r.program_id), cname(r.cohort_id), L.cert[r.body], r.paid ? 'كامل' : 'متبقي ' + r.balance, r.attendance_ok ? 'نعم' : 'لا', r.exam_passed ? 'نعم' : 'لا', r.certificate_no, r.certificate_issued_at, r.invoice_no]));
 }
 
 /* ---------------------------------------------------------------------
@@ -1454,7 +1798,7 @@ function programForm(p = {}) {
     <datalist id="depts">${[...new Set(S.programs.map(x => x.department))].map(d => `<option value="${esc(d)}">`).join('')}</datalist>
     <label>الساعات / المدة<input name="hours" value="${esc(p.hours)}"></label>
     <label>السعر الأصلي ($)<input type="number" step="0.01" name="list_price_usd" value="${esc(p.list_price_usd)}"></label>
-    <label class="full">جهة الشهادة<input name="certificate_body" value="${esc(p.certificate_body)}"></label>
+    <label class="full">جهة الشهادة<select name="cert_body">${opts(L.cert, p.cert_body || 'osia')}</select></label>
     <label class="full">أسماء أخرى للبرنامج (افصل بينها بـ ؛)<input name="aliases" value="${esc(p.aliases)}"></label>
     <label class="chk"><input type="checkbox" name="active" ${p.active !== false ? 'checked' : ''}> نشط ويظهر في القوائم</label>
     <label class="full">ملاحظات<textarea name="notes">${esc(p.notes)}</textarea></label>`,
@@ -1484,6 +1828,7 @@ async function viewPrograms(main) {
       { t: 'البرنامج', f: r => esc(r.name_ar) + (r.aliases ? `<br><span class="muted">${esc(r.aliases)}</span>` : '') },
       { t: 'النوع', f: r => esc(L.kind[r.kind]) },
       { t: 'القسم', f: r => esc(r.department) },
+      { t: 'الشهادة', f: r => `<span class="muted">${esc((L.cert[r.cert_body] || '—').replace('البورد البريطاني', 'البريطاني'))}</span>` },
       { t: 'الساعات', f: r => esc(r.hours || '—') },
       { t: 'السعر الأصلي', num: true, f: r => money(r.list_price_usd) },
       { t: 'الحالة', f: r => r.active ? '<span class="badge b-ok">نشط</span>' : '<span class="badge">سابق</span>' },

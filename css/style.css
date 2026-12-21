@@ -231,3 +231,31 @@ input:focus,select:focus,textarea:focus{outline:2px solid #b8d3f2;border-color:v
   body{background:#fff}
   .invoice{border:none}
 }
+
+/* سند القبض */
+.rc .iv-title .no{background:#3fbf7f;color:#fff}
+.rc-amount{display:grid;grid-template-columns:300px 1fr;gap:16px;margin:16px 34px 0}
+.rc-amount .lbl{display:flex;justify-content:space-between;font-size:10.5px;font-weight:700;letter-spacing:1px;color:var(--t);margin-bottom:6px}
+.rc-amt-l{background:linear-gradient(135deg,var(--n),var(--n2));color:#fff;border-radius:12px;padding:14px 18px;position:relative;overflow:hidden}
+.rc-amt-l .lbl{color:#cfe0f5}.rc-amt-l .har{color:#cfe0f5}
+.rc-amt-l .big{font-size:34px;font-weight:800;letter-spacing:.5px;line-height:1.15}
+.rc-amt-l .words{font-size:11px;opacity:.85;margin-top:4px}
+.rc-for{border:1px solid var(--ln);border-radius:12px;padding:14px 18px;background:var(--soft)}
+.rc-for .pn{font-weight:700;color:var(--n);font-size:15px;text-align:left;unicode-bidi:plaintext}
+.rc-for .nw{white-space:nowrap}.rc-for .pa{color:var(--mut);font-size:12px}
+.rc-status{border-radius:12px;padding:12px 16px;margin-bottom:10px;border:1px solid}
+.rc-status .s-en{font-weight:800;letter-spacing:1.5px;font-size:15px}
+.rc-status .s-ar{font-size:13px;text-align:left;unicode-bidi:plaintext}
+.rc-status .s-next{font-size:12px;margin-top:2px;text-align:left;unicode-bidi:plaintext}
+.rc-status.full{background:#e6f6ec;border-color:#bfe6cd;color:#1f7a45}
+.rc-status.part{background:#fff5e2;border-color:#f1d9a6;color:#94590a}
+.iv-sum .kv.due.zero{background:#1f8a4c}
+.iv-mini .kv.cur span,.iv-mini .kv.cur b{color:var(--n);font-weight:700}
+.rc-sign{display:flex;justify-content:space-between;align-items:flex-end;padding:22px 34px 0}
+.rc-sign .ln{width:240px;border-bottom:1px solid var(--n);height:28px}
+.rc-sign .cap{font-size:11.5px;color:var(--mut);margin-top:4px}
+.rc-sign .stamp{width:84px;height:84px;border-radius:50%;border:3px double #3fbf7f;color:#2c9a63;display:flex;flex-direction:column;align-items:center;justify-content:center;font-weight:800;font-size:16px;letter-spacing:1px;transform:rotate(-12deg);opacity:.85}
+.rc-sign .stamp small{font-size:9px;letter-spacing:1px}
+.iv a.rcl{color:inherit;text-decoration:none}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+@media (max-width:700px){.rc-amount{grid-template-columns:1fr}}
