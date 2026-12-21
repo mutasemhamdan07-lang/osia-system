@@ -200,11 +200,20 @@ function shell() {
         ? `<div class="sec">${esc(n.sec)}</div>`
         : `<a href="${n.h}">${n.i} ${esc(n.t)}</a>`).join('')}</nav>
       <div class="me">${esc(S.me.full_name)}<br><span class="muted" style="color:#b9c6d6">${esc(L.role[S.me.role])}</span><br>
-        <button class="btn sm" id="logout">تسجيل الخروج</button></div>
+        <button class="btn sm" id="chpass">تغيير كلمة المرور</button> <button class="btn sm" id="logout">تسجيل الخروج</button></div>
     </aside>
     <main class="main" id="main"></main></div>`;
   $('#logout').onclick = async () => { await sb.auth.signOut(); location.hash = ''; renderLogin(); };
   $('#menuBtn').onclick = () => $('#sb').classList.toggle('open');
+  $('#chpass').onclick = () => modal('تغيير كلمة المرور', `
+    <label>كلمة المرور الجديدة (8 أحرف على الأقل)<input type="password" name="p1" required minlength="8" autocomplete="new-password"></label>
+    <label>أعد كتابتها<input type="password" name="p2" required minlength="8" autocomplete="new-password"></label>`,
+  async f => {
+    if (f.p1 !== f.p2) { toast('كلمتا المرور غير متطابقتين', true); return false; }
+    const { error } = await sb.auth.updateUser({ password: f.p1 });
+    if (error) { toast(/different|same/i.test(error.message) ? 'اختر كلمة مرور مختلفة عن الحالية' : 'تعذر التغيير: ' + error.message, true); return false; }
+    toast('تم تغيير كلمة المرور');
+  });
 }
 
 /* ---------------------------------------------------------------------
