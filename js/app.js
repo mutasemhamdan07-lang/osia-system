@@ -887,14 +887,14 @@ async function viewInvoice(main, id) {
   const hd = (en, ar) => `<div class="h"><span>${en}</span><span class="har" dir="rtl">${ar}</span></div>`;
   const goodEn = n => n && /^[A-Za-z]/.test(n) && !/[()]/.test(n) && n.trim().split(/\s+/).length >= 2;
   const pdfName = `${e.invoice_no} - ${l.full_name}`;
-  const waText = `مرحبًا ${l.full_name} 🌷\nفاتورة أكاديمية أوسيا رقم ${e.invoice_no}\nالبرنامج: ${prog.name_ar || ''}\nالمبلغ المطلوب: ${usd(amount)}${paid > 0 ? `\nالمدفوع: ${usd(paid)}\nالمتبقي: ${usd(balance)}` : ''}\nتاريخ الاستحقاق: ${dmy(due)}\n\nسأرسل لك ملف الفاتورة PDF مع طرق الدفع.`;
+  const waText = `مرحبًا ${l.full_name} 🌷\nفاتورة أكاديمية أوسيا رقم ${e.invoice_no}\nالبرنامج: ${prog.name_ar || ''}\nالمبلغ المطلوب: ${usd(amount)}${paid > 0 ? `\nالمدفوع: ${usd(paid)}\nالمتبقي: ${usd(balance)}` : ''}\nتاريخ الاستحقاق: ${dmy(due)}\n\nمرفق ملف الفاتورة PDF وفيه طرق الدفع.`;
 
   main.innerHTML = `<div class="actions no-print" style="margin-bottom:12px">
       <button class="btn primary" id="pdf">⬇ تنزيل PDF</button>
       <button class="btn" id="print">🖨 طباعة</button>
-      ${waBtn(l.phone, waText, 'إرسال رسالة للطالب واتساب')}
+      ${l.phone ? `<button class="btn wa" id="wa">إرسال الفاتورة PDF واتساب</button>` : ''}
       <a class="btn" href="#/enrollment/${e.id}">رجوع</a></div>
-    <p class="muted no-print">اضغط "تنزيل PDF" فيُحفظ ملف الفاتورة على جهازك مباشرة، ثم أرفقه في محادثة الطالب على واتساب.</p>
+    <p class="muted no-print" id="wahint">زر واتساب: على الهاتف تفتح قائمة المشاركة ومعها ملف الفاتورة، فاختر واتساب ثم الطالب. على الكمبيوتر يُنزَّل الملف وتُفتح محادثة الطالب، فاسحب الملف إلى المحادثة وأرسله.</p>
   <div class="iv" dir="ltr">
     <header class="iv-head">
       <div class="iv-shape"></div>
@@ -971,12 +971,35 @@ async function viewInvoice(main, id) {
     const t = document.title; document.title = pdfName;
     window.print(); setTimeout(() => { document.title = t; }, 1500);
   };
-  $('#pdf').onclick = async (ev) => {
-    const b = ev.currentTarget, label = b.textContent;
-    b.disabled = true; b.textContent = '⏳ جارٍ تجهيز الملف...';
-    try { await downloadInvoicePdf($(".iv"), `OSIA-${e.invoice_no}`); }
-    catch (err) { console.error(err); toast('تعذّر إنشاء الملف، استخدم زر الطباعة واختر حفظ PDF', true); }
+  const fileName = `OSIA-${e.invoice_no}.pdf`;
+  // نجهّز الملف مسبقًا في الخلفية حتى يعمل زر المشاركة فورًا عند الضغط
+  let pdfP = null;
+  const getPdf = () => (pdfP ||= makeInvoicePdf($('.iv')).catch(err => { pdfP = null; throw err; }));
+  setTimeout(() => getPdf().catch(() => {}), 300);
+  const busy = async (b, fn) => {
+    const label = b.textContent; b.disabled = true; b.textContent = '⏳ جارٍ تجهيز الملف...';
+    try { await fn(); }
+    catch (err) { if (err && err.name === 'AbortError') return; console.error(err); toast('تعذّر إنشاء الملف، استخدم زر الطباعة واختر حفظ PDF', true); }
     finally { b.disabled = false; b.textContent = label; }
+  };
+  $('#pdf').onclick = ev => busy(ev.currentTarget, async () => saveBlob(await getPdf(), fileName));
+  const wa = $('#wa');
+  if (wa) wa.onclick = ev => {
+    const mobile = matchMedia('(pointer:coarse)').matches;
+    // على الكمبيوتر نفتح نافذة المحادثة فورًا (قبل الانتظار) حتى لا يحجبها المتصفح
+    const win = mobile ? null : window.open('about:blank', '_blank');
+    busy(ev.currentTarget, async () => {
+      const blob = await getPdf();
+      const file = new File([blob], fileName, { type: 'application/pdf' });
+      if (mobile && navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], text: waText });
+        return;
+      }
+      saveBlob(blob, fileName);
+      const url = waLink(l.phone, waText);
+      if (win) win.location.href = url; else window.open(url, '_blank');
+      toast(`نُزّل الملف ${fileName}. اسحبه إلى محادثة الطالب في واتساب وأرسله.`);
+    }).catch(() => {});
   };
 }
 
@@ -987,7 +1010,7 @@ const loadScript = src => new Promise((ok, no) => {
   if (document.querySelector(`script[src="${src}"]`)) return ok();
   const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = no; document.head.appendChild(s);
 });
-async function downloadInvoicePdf(node, name) {
+async function makeInvoicePdf(node) {
   await Promise.all([
     loadScript('https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js'),
     loadScript('https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js'),
@@ -1003,9 +1026,11 @@ async function downloadInvoicePdf(node, name) {
   const pw = 210, ph = 297, h = H * pw / W;
   if (h <= ph) pdf.addImage(img, 'PNG', 0, 0, pw, h);
   else { const k = ph / h; pdf.addImage(img, 'PNG', (pw - pw * k) / 2, 0, pw * k, ph); }
+  return pdf.output('blob');
+}
+function saveBlob(blob, name) {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(pdf.output('blob'));
-  a.download = name.replace(/[\\/:*?"<>|]/g, '-') + '.pdf';
+  a.href = URL.createObjectURL(blob); a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
