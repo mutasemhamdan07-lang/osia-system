@@ -9,7 +9,7 @@
 const CFG = window.OSIA_CONFIG || {};
 const app = document.getElementById('app');
 
-if (!CFG.SUPABASE_URL || CFG.SUPABASE_URL.includes('YOUR-PROJECT')) {
+if (!CFG.SUPABASE_URL || CFG.SUPABASE_URL.includes('YOUR-PROJECT') || CFG.SUPABASE_ANON_KEY.includes('YOUR-')) {
   app.innerHTML = '<div class="login"><h1>نظام أوسيا</h1><div class="warn">لم يتم ضبط الاتصال بعد. افتح الملف <b>js/config.js</b> وضع فيه رابط Supabase والمفتاح anon كما في دليل التشغيل.</div></div>';
   return;
 }
