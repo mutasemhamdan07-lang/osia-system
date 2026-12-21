@@ -183,11 +183,12 @@ function renderLogin(msg) {
 const NAV = [
   { h: '#/today', t: 'مهامي اليوم', i: '📋' },
   { h: '#/leads', t: 'العملاء والمتابعات', i: '👥' },
-  { h: '#/invoices', t: 'الفواتير', i: '🧾' },
   { h: '#/enrollments', t: 'التسجيلات والدفعات', i: '💳' },
   { h: '#/cohorts', t: 'الدفعات وقوائم الانتظار', i: '📅' },
   { h: '#/programs', t: 'البرامج', i: '📚' },
   { sec: 'الإدارة', admin: true },
+  { h: '#/invoices', t: 'الفواتير', i: '🧾', admin: true },
+  { h: '#/admin/ads', t: 'الحسابات الإعلانية', i: '📣', admin: true },
   { h: '#/admin/reports', t: 'التقارير والأرباح', i: '📊', admin: true },
   { h: '#/admin/expenses', t: 'المصاريف', i: '🧾', admin: true },
   { h: '#/admin/users', t: 'الموظفون والصلاحيات', i: '🔐', admin: true },
@@ -228,13 +229,14 @@ const ROUTES = [
   [/^#\/lead\/([\w-]+)$/, viewLead],
   [/^#\/enrollments$/, viewEnrollments],
   [/^#\/enrollment\/([\w-]+)$/, viewEnrollment],
-  [/^#\/invoice\/([\w-]+)$/, viewInvoice],
-  [/^#\/invoices$/, viewInvoices],
+  [/^#\/invoice\/([\w-]+)$/, viewInvoice, true],
+  [/^#\/invoices$/, viewInvoices, true],
   [/^#\/cohorts$/, viewCohorts],
   [/^#\/cohort\/([\w-]+)$/, viewCohort],
   [/^#\/programs$/, viewPrograms],
   [/^#\/admin\/reports$/, viewReports, true],
   [/^#\/admin\/expenses$/, viewExpenses, true],
+  [/^#\/admin\/ads$/, viewAdAccounts, true],
   [/^#\/admin\/users$/, viewUsers, true],
   [/^#\/admin\/settings$/, viewSettings, true]
 ];
@@ -302,7 +304,7 @@ async function viewToday(main) {
 
   main.innerHTML = `<div class="head"><h1>مهامي اليوم — ${esc(t)}</h1>
     <div class="actions"><select id="scope"><option value="mine">مهامي أنا</option><option value="all">كل الفريق</option></select>
-    <button class="btn" id="newInv2">+ فاتورة جديدة</button>
+    ${isAdmin() ? '<button class="btn" id="newInv2">+ فاتورة جديدة</button>' : ''}
     <a class="btn primary" href="#/leads?new=1" id="addLead">+ عميل جديد</a></div></div>
     <div class="grid k4">
       <div class="kpi orange"><div class="n">${follow.length - late.length}</div><div class="l">متابعات مستحقة اليوم</div></div>
@@ -351,7 +353,7 @@ async function viewToday(main) {
   $('#scope').value = scope;
   $('#scope').onchange = e => { sessionStorage.setItem('todayScope', e.target.value); route(); };
   $('#addLead').onclick = e => { e.preventDefault(); leadForm(); };
-  $('#newInv2').onclick = newInvoiceForm;
+  if ($('#newInv2')) $('#newInv2').onclick = newInvoiceForm;
   $$('[data-verify]', main).forEach(b => b.onclick = async () => {
     const { error } = await sb.from('payments').update({ verified: true }).eq('id', b.dataset.verify);
     if (!fail(error)) { toast('تم تأكيد الدفعة'); route(); }
@@ -660,7 +662,7 @@ async function viewEnrollment(main, id) {
   const b = bal || { paid: 0, balance: e.agreed_price, overdue: 0 };
   const paidFull = Number(b.balance) <= 0;
   main.innerHTML = `<div class="head"><h1>فاتورة ${esc(e.invoice_no)} ${badge(L.enroll, e.status)}</h1>
-    <div class="actions"><a class="btn" href="#/lead/${lead.id}">ملف العميل</a><a class="btn" href="#/invoice/${e.id}">طباعة الفاتورة</a>
+    <div class="actions"><a class="btn" href="#/lead/${lead.id}">ملف العميل</a>${isAdmin() ? `<a class="btn" href="#/invoice/${e.id}">الفاتورة</a>` : ''}
     ${Number(b.overdue) > 0 ? waBtn(lead.phone, fillTpl('wa_payment_reminder', { name: lead.full_name, amount: b.overdue, program: progName(e.program_id), due: fdate(b.next_due_date) }), 'تذكير بالدفع') : ''}
     <button class="btn green" id="pay">+ تسجيل دفعة</button>
     ${isAdmin() ? '<button class="btn danger" id="del">حذف</button>' : ''}</div></div>
@@ -1033,6 +1035,123 @@ function saveBlob(blob, name) {
   a.href = URL.createObjectURL(blob); a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+
+/* ---------------------------------------------------------------------
+   الحسابات الإعلانية (للإدارة فقط): البرنامج، الصرف اليومي، الرصيد
+   --------------------------------------------------------------------- */
+async function viewAdAccounts(main) {
+  const [{ data: rows, error }, { data: logs }] = await Promise.all([
+    sb.from('ad_accounts').select('*').order('active', { ascending: false }).order('name'),
+    sb.from('ad_account_log').select('log_date,daily_spend').gte('log_date', today().slice(0, 7) + '-01')
+  ]);
+  if (error) {
+    main.innerHTML = `<div class="warn">جدول الحسابات الإعلانية غير موجود بعد في قاعدة البيانات. شغّل ملف <b>supabase/03_ad_accounts.sql</b> في Supabase.<br><small>${esc(error.message)}</small></div>`;
+    return;
+  }
+  const act = rows.filter(r => r.active);
+  const sum = (a, k) => a.reduce((s, r) => s + Number(r[k] || 0), 0);
+  const daysLeft = r => Number(r.daily_spend) > 0 ? Number(r.balance) / Number(r.daily_spend) : null;
+  const low = act.filter(r => { const d = daysLeft(r); return d !== null && d < 3; });
+  const monthSpend = sum(logs || [], 'daily_spend');
+  const ago = t => { if (!t) return '—'; const d = Math.floor((Date.now() - new Date(t)) / 864e5); return d <= 0 ? 'اليوم' : d === 1 ? 'أمس' : `قبل ${d} أيام`; };
+  const left = r => {
+    const d = daysLeft(r);
+    if (d === null) return '<span class="muted">—</span>';
+    const cls = d < 3 ? 'b-bad' : d < 7 ? 'b-waiting' : 'b-ok';
+    return `<span class="badge ${cls}">${d < 1 ? 'أقل من يوم' : Math.floor(d) + ' يوم'}</span>`;
+  };
+  main.innerHTML = `<div class="head"><h1>الحسابات الإعلانية (${rows.length})</h1><button class="btn primary" id="add">+ حساب إعلاني</button></div>
+    <div class="grid k4" style="margin-bottom:12px">
+      <div class="kpi"><div class="n">${money(sum(act, 'daily_spend'))}</div><div class="l">الصرف اليومي لكل الحسابات الفعّالة</div></div>
+      <div class="kpi green"><div class="n">${money(sum(act, 'balance'))}</div><div class="l">مجموع الأرصدة المتبقية</div></div>
+      <div class="kpi ${low.length ? 'red' : ''}"><div class="n">${low.length}</div><div class="l">حسابات رصيدها يكفي أقل من 3 أيام</div></div>
+      <div class="kpi orange"><div class="n">${money(monthSpend)}</div><div class="l">الصرف المسجّل هذا الشهر</div></div>
+    </div>
+    <p class="muted">اضغط «تحديث» كل يوم لتسجيل الصرف والرصيد. كل تحديث يُحفظ في سجل الحساب، وتحديث اليوم نفسه مرة ثانية يستبدل الأول.</p>
+    ${table([
+      { t: 'الحساب', f: r => `<b dir="ltr">${esc(r.name)}</b>${r.active ? '' : ' <span class="badge b-bad">متوقف</span>'}` },
+      { t: 'الدورة / الدبلوم الحالي', f: r => esc(r.program_id ? progName(r.program_id) : '—') },
+      { t: 'الصرف اليومي', num: true, f: r => money(r.daily_spend) },
+      { t: 'الرصيد المتبقي', num: true, f: r => money(r.balance) },
+      { t: 'يكفي لمدة', f: left },
+      { t: 'آخر تحديث', f: r => ago(r.updated_at) },
+      { t: 'ملاحظات', f: r => esc(r.notes || '') },
+      { t: '', f: r => `<button class="btn sm primary" data-up="${r.id}">تحديث</button> <button class="btn sm" data-log="${r.id}">السجل</button> <button class="btn sm" data-edit="${r.id}">تعديل</button>` }
+    ], rows)}`;
+
+  $('#add').onclick = () => modal('حساب إعلاني جديد', `
+    <label class="full">اسم الحساب *<input name="name" dir="ltr" required></label>
+    <label class="full">الدورة / الدبلوم<select name="program_id">${programOpts(null, '— لا شيء الآن —')}</select></label>
+    <label>الصرف اليومي ($)<input type="number" step="0.01" min="0" name="daily_spend" value="0"></label>
+    <label>الرصيد الحالي ($)<input type="number" step="0.01" name="balance" value="0"></label>
+    <label class="full">ملاحظات<textarea name="notes"></textarea></label>`,
+  async f => {
+    f.daily_spend = Number(f.daily_spend || 0); f.balance = Number(f.balance || 0);
+    const { error } = await sb.from('ad_accounts').insert(f);
+    if (fail(error)) return false;
+    toast('تمت إضافة الحساب'); route();
+  });
+
+  $$('[data-up]', main).forEach(b => b.onclick = () => {
+    const r = rows.find(x => x.id === b.dataset.up);
+    modal('تحديث ' + r.name, `
+      <label class="full">الدورة / الدبلوم الذي يعلن عنه الآن<select name="program_id">${programOpts(r.program_id, '— لا شيء الآن —')}</select></label>
+      <label>الصرف اليومي ($) *<input type="number" step="0.01" min="0" name="daily_spend" required value="${esc(r.daily_spend)}"></label>
+      <label>الرصيد المتبقي ($) *<input type="number" step="0.01" name="balance" required value="${esc(r.balance)}"></label>
+      <label>تاريخ التسجيل<input type="date" name="log_date" value="${esc(today())}"></label>
+      <label class="full">ملاحظات<textarea name="notes">${esc(r.notes || '')}</textarea></label>`,
+    async f => {
+      const daily_spend = Number(f.daily_spend || 0), balance = Number(f.balance || 0);
+      const { error: e1 } = await sb.from('ad_accounts').update({
+        program_id: f.program_id, daily_spend, balance, notes: f.notes,
+        updated_at: new Date().toISOString(), updated_by: S.me.id
+      }).eq('id', r.id);
+      if (fail(e1)) return false;
+      const { error: e2 } = await sb.from('ad_account_log').upsert({
+        account_id: r.id, log_date: f.log_date || today(), program_id: f.program_id, daily_spend, balance, notes: f.notes
+      }, { onConflict: 'account_id,log_date' });
+      if (fail(e2)) return false;
+      toast('تم التحديث'); route();
+    });
+  });
+
+  $$('[data-edit]', main).forEach(b => b.onclick = () => {
+    const r = rows.find(x => x.id === b.dataset.edit);
+    const form = modal('تعديل ' + r.name, `
+      <label class="full">اسم الحساب *<input name="name" dir="ltr" required value="${esc(r.name)}"></label>
+      <label class="chk full"><input type="checkbox" name="active" ${r.active ? 'checked' : ''}> الحساب فعّال</label>
+      <div class="full"><button type="button" class="btn sm danger" id="delAcc">حذف الحساب وسجله</button></div>`,
+    async f => {
+      const { error } = await sb.from('ad_accounts').update({ name: f.name, active: f.active }).eq('id', r.id);
+      if (fail(error)) return false;
+      toast('تم الحفظ'); route();
+    });
+    $('#delAcc', form).onclick = async () => {
+      if (!confirm(`حذف الحساب ${r.name} وكل سجله نهائيًا؟`)) return;
+      const { error } = await sb.from('ad_accounts').delete().eq('id', r.id);
+      if (fail(error)) return;
+      form.closest('.modal-bg').remove(); toast('تم الحذف'); route();
+    };
+  });
+
+  $$('[data-log]', main).forEach(b => b.onclick = async () => {
+    const r = rows.find(x => x.id === b.dataset.log);
+    const { data: h, error } = await sb.from('ad_account_log').select('*').eq('account_id', r.id).order('log_date', { ascending: false }).limit(120);
+    if (fail(error)) return;
+    const total = sum(h, 'daily_spend');
+    const form = modal('سجل ' + r.name, `<div class="full">
+      <p class="muted">عدد الأيام المسجّلة: ${h.length} — مجموع الصرف المسجّل: ${money(total)}</p>
+      ${table([
+        { t: 'التاريخ', f: x => esc(x.log_date) },
+        { t: 'البرنامج', f: x => esc(x.program_id ? progName(x.program_id) : '—') },
+        { t: 'الصرف اليومي', num: true, f: x => money(x.daily_spend) },
+        { t: 'الرصيد', num: true, f: x => money(x.balance) },
+        { t: 'ملاحظات', f: x => esc(x.notes || '') }
+      ], h)}</div>`, () => true, 'إغلاق');
+    $('[data-close]', form).remove();
+  });
 }
 
 /* ---------------------------------------------------------------------
