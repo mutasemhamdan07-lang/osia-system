@@ -1070,6 +1070,7 @@ async function viewAdAccounts(main) {
       <div class="kpi orange"><div class="n">${money(monthSpend)}</div><div class="l">الصرف المسجّل هذا الشهر</div></div>
     </div>
     <p class="muted">اضغط «تحديث» كل يوم لتسجيل الصرف والرصيد. كل تحديث يُحفظ في سجل الحساب، وتحديث اليوم نفسه مرة ثانية يستبدل الأول.</p>
+    <div class="filters"><input id="adq" type="search" placeholder="🔍 ابحث باسم الحساب أو الدورة أو الدبلوم" style="min-width:320px"> <span class="muted" id="adn"></span></div>
     ${table([
       { t: 'الحساب', f: r => `<b dir="ltr">${esc(r.name)}</b>${r.active ? '' : ' <span class="badge b-bad">متوقف</span>'}` },
       { t: 'الدورة / الدبلوم الحالي', f: r => esc(r.program_id ? progName(r.program_id) : '—') },
@@ -1081,6 +1082,18 @@ async function viewAdAccounts(main) {
       { t: '', f: r => `<button class="btn sm primary" data-up="${r.id}">تحديث</button> <button class="btn sm" data-log="${r.id}">السجل</button> <button class="btn sm" data-edit="${r.id}">تعديل</button>` }
     ], rows)}`;
 
+  const norm = t => String(t || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim();
+  const adq = $('#adq');
+  adq.oninput = () => {
+    const q = norm(adq.value); let n = 0;
+    $$('tbody tr', main).forEach((tr, i) => {
+      const r = rows[i];
+      const hit = !q || norm(r.name + ' ' + (r.program_id ? progName(r.program_id) : '') + ' ' + (r.notes || '')).includes(q);
+      tr.style.display = hit ? '' : 'none'; if (hit) n++;
+    });
+    $('#adn').textContent = q ? `${n} من ${rows.length}` : '';
+  };
+  adq.focus();
   $('#add').onclick = () => modal('حساب إعلاني جديد', `
     <label class="full">اسم الحساب *<input name="name" dir="ltr" required></label>
     <label class="full">الدورة / الدبلوم<select name="program_id">${programOpts(null, '— لا شيء الآن —')}</select></label>
