@@ -260,8 +260,12 @@ create table if not exists public.settings (
   value  text not null default ''
 );
 insert into public.settings (key, value) values
-  ('academy_name', 'Open Skies International Academy — OSIA'),
-  ('invoice_payment_info', 'اكتب هنا طرق الدفع وبيانات الحساب البنكي كما تظهر على الفاتورة'),
+  ('academy_name', 'OSIA- Open Skies International Academy'),
+  ('invoice_payment_info', ''),
+  ('academy_contact', '00962792707020
+info@osia-open.net'),
+  ('invoice_pay_bank', 'اكتب هنا بيانات الحساب البنكي (الاسم، IBAN، SWIFT، العملة)'),
+  ('invoice_pay_transfer', 'اكتب هنا بيانات الحوالات المالية (الجهة واسم المستلم)'),
   ('invoice_footer', 'شكرًا لاختياركم أكاديمية أوسيا'),
   ('wa_first_contact', 'مرحبًا {name} 🌷 معك {seller} من أكاديمية أوسيا بخصوص {program}. يسعدني أساعدك بأي استفسار.'),
   ('wa_follow_up', 'مرحبًا {name}، حابب أطمئن عليك وأعرف إذا عندك أي سؤال عن {program} 🙏'),
