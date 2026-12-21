@@ -183,11 +183,13 @@ function renderLogin(msg) {
 const NAV = [
   { h: '#/today', t: 'مهامي اليوم', i: '📋' },
   { h: '#/leads', t: 'العملاء والمتابعات', i: '👥' },
+  { h: '#/daily', t: 'تقريري اليومي', i: '💬' },
   { h: '#/enrollments', t: 'التسجيلات والدفعات', i: '💳' },
   { h: '#/cohorts', t: 'الدفعات وقوائم الانتظار', i: '📅' },
   { h: '#/programs', t: 'البرامج', i: '📚' },
   { sec: 'الإدارة', admin: true },
   { h: '#/invoices', t: 'الفواتير', i: '🧾', admin: true },
+  { h: '#/admin/daily', t: 'تقارير المبيعات اليومية', i: '🗂️', admin: true },
   { h: '#/admin/ads', t: 'الحسابات الإعلانية', i: '📣', admin: true },
   { h: '#/admin/reports', t: 'التقارير والأرباح', i: '📊', admin: true },
   { h: '#/admin/expenses', t: 'المصاريف', i: '🧾', admin: true },
@@ -237,6 +239,8 @@ const ROUTES = [
   [/^#\/admin\/reports$/, viewReports, true],
   [/^#\/admin\/expenses$/, viewExpenses, true],
   [/^#\/admin\/ads$/, viewAdAccounts, true],
+  [/^#\/admin\/daily$/, viewAdminDaily, true],
+  [/^#\/daily$/, viewMyDaily],
   [/^#\/admin\/users$/, viewUsers, true],
   [/^#\/admin\/settings$/, viewSettings, true]
 ];
@@ -1165,6 +1169,145 @@ async function viewAdAccounts(main) {
       ], h)}</div>`, () => true, 'إغلاق');
     $('[data-close]', form).remove();
   });
+}
+
+
+/* ---------------------------------------------------------------------
+   التقرير اليومي للمبيعات: كل محادثة رد عليها الموظف ونتيجتها.
+   الموظف يرى تقريره فقط (تحميه قاعدة البيانات)، والإدارة ترى الجميع.
+   --------------------------------------------------------------------- */
+const CHAT_RESULT = {
+  registered: 'سجّل ودفع', reserved: 'حجز مقعد / وعد بالدفع', interested: 'مهتم — يحتاج متابعة',
+  price: 'اعتراض على السعر', time: 'الموعد غير مناسب', info: 'استفسار فقط',
+  no_reply: 'لم يرد', not_interested: 'غير مهتم', other: 'أخرى'
+};
+const CHAT_CLS = { registered: 'ok', reserved: 'reserved', interested: 'interested', price: 'waiting', time: 'waiting', info: 'contacted', no_reply: 'new', not_interested: 'bad', other: 'new' };
+const chatBadge = r => `<span class="badge b-${CHAT_CLS[r] || 'new'}">${esc(CHAT_RESULT[r] || r)}</span>`;
+const hhmm = t => t ? new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: CFG.TIMEZONE || 'Asia/Amman' }) : '';
+
+function chatForm(c, onDone) {
+  const isNew = !c.id;
+  const form = modal(isNew ? 'محادثة جديدة' : 'تعديل المحادثة', `
+    <label>نتيجة المحادثة *<select name="result" required>${opts(CHAT_RESULT, c.result, 'اختر النتيجة')}</select></label>
+    <label>القناة<select name="channel">${opts(L.channel, c.channel || 'whatsapp')}</select></label>
+    <label>اسم العميل<input name="contact_name" value="${esc(c.contact_name || '')}"></label>
+    <label>الهاتف<input name="phone" dir="ltr" value="${esc(c.phone || '')}"></label>
+    <label class="full">الدورة / الدبلوم الذي سأل عنه<select name="program_id">${programOpts(c.program_id, '— غير محدد —')}</select></label>
+    <label>التاريخ<input type="date" name="log_date" value="${esc(c.log_date || today())}"></label>
+    <label class="full">ملاحظات<textarea name="notes" placeholder="مثال: سأل عن التقسيط، سيرد بعد الراتب">${esc(c.notes || '')}</textarea></label>
+    ${isNew ? '<label class="chk full"><input type="checkbox" name="again" checked> بعد الحفظ افتح محادثة جديدة مباشرة</label>' : ''}`,
+  async f => {
+    const again = f.again; delete f.again;
+    const q = isNew ? sb.from('chat_logs').insert(f) : sb.from('chat_logs').update(f).eq('id', c.id);
+    const { error } = await q;
+    if (fail(error)) return false;
+    toast('تم الحفظ');
+    onDone();
+    if (isNew && again) setTimeout(() => chatForm({ channel: f.channel, program_id: f.program_id, log_date: f.log_date }, onDone), 50);
+  });
+  return form;
+}
+
+function chatSummary(rows) {
+  const n = k => rows.filter(r => r.result === k).length;
+  const good = n('registered') + n('reserved');
+  return `<div class="grid k4" style="margin-bottom:12px">
+      <div class="kpi"><div class="n">${rows.length}</div><div class="l">محادثات تم الرد عليها</div></div>
+      <div class="kpi green"><div class="n">${good}</div><div class="l">سجّل أو حجز</div></div>
+      <div class="kpi orange"><div class="n">${n('interested')}</div><div class="l">مهتم يحتاج متابعة</div></div>
+      <div class="kpi"><div class="n">${rows.length ? Math.round(good * 100 / rows.length) : 0}%</div><div class="l">نسبة التحويل</div></div>
+    </div>
+    <div class="table-wrap" style="margin-bottom:12px"><table><thead><tr>${Object.values(CHAT_RESULT).map(v => `<th class="num">${esc(v)}</th>`).join('')}</tr></thead>
+      <tbody><tr>${Object.keys(CHAT_RESULT).map(k => `<td class="num">${n(k)}</td>`).join('')}</tr></tbody></table></div>`;
+}
+
+function chatTable(rows, withStaff) {
+  return table([
+    ...(withStaff ? [{ t: 'الموظف', f: r => esc(staffName(r.staff_id)) }] : []),
+    { t: 'التاريخ', f: r => `${esc(r.log_date)} <span class="muted">${hhmm(r.created_at)}</span>` },
+    { t: 'العميل', f: r => esc(r.contact_name || '—') + (r.phone ? `<br><span class="muted" dir="ltr">${esc(r.phone)}</span>` : '') },
+    { t: 'القناة', f: r => esc(L.channel[r.channel] || r.channel) },
+    { t: 'البرنامج', f: r => esc(r.program_id ? progName(r.program_id) : '—') },
+    { t: 'النتيجة', f: r => chatBadge(r.result) },
+    { t: 'ملاحظات', f: r => esc(r.notes || '') },
+    { t: '', f: r => `<button class="btn sm" data-ce="${r.id}">تعديل</button> <button class="btn sm danger" data-cd="${r.id}">حذف</button>` }
+  ], rows);
+}
+
+function bindChatRows(main, rows) {
+  $$('[data-ce]', main).forEach(b => b.onclick = () => chatForm(rows.find(r => r.id === b.dataset.ce), route));
+  $$('[data-cd]', main).forEach(b => b.onclick = async () => {
+    if (!confirm('حذف هذه المحادثة من التقرير؟')) return;
+    const { error } = await sb.from('chat_logs').delete().eq('id', b.dataset.cd);
+    if (!fail(error)) route();
+  });
+}
+
+// صفحة الموظف: تقريري اليومي (يرى محادثاته فقط)
+async function viewMyDaily(main) {
+  const F = S.myDaily || (S.myDaily = { from: today(), to: today() });
+  const { data: rows, error } = await sb.from('chat_logs').select('*').eq('staff_id', S.me.id)
+    .gte('log_date', F.from).lte('log_date', F.to).order('created_at', { ascending: false }).limit(1000);
+  if (error) { main.innerHTML = `<div class="warn">التقرير اليومي غير مفعّل بعد في قاعدة البيانات (ملف supabase/04_chat_reports.sql).<br><small>${esc(error.message)}</small></div>`; return; }
+  main.innerHTML = `<div class="head"><h1>تقريري اليومي</h1><button class="btn primary" id="addChat">+ محادثة رددت عليها</button></div>
+    <div class="filters">
+      <label>من <input type="date" id="dFrom" value="${esc(F.from)}"></label>
+      <label>إلى <input type="date" id="dTo" value="${esc(F.to)}"></label>
+      <button class="btn sm" id="dToday">اليوم</button><button class="btn sm" id="dYest">أمس</button>
+    </div>
+    <p class="muted">سجّل كل محادثة ترد عليها ونتيجتها. هذا التقرير تراه أنت والإدارة فقط، ولا يراه باقي الموظفين.</p>
+    ${chatSummary(rows)}
+    ${chatTable(rows, false)}`;
+  const set = (a, b) => { F.from = a; F.to = b; route(); };
+  $('#dFrom').onchange = e => set(e.target.value || today(), F.to < e.target.value ? e.target.value : F.to);
+  $('#dTo').onchange = e => set(F.from, e.target.value || today());
+  $('#dToday').onclick = () => set(today(), today());
+  $('#dYest').onclick = () => { const y = addDays(today(), -1); set(y, y); };
+  $('#addChat').onclick = () => chatForm({}, route);
+  bindChatRows(main, rows);
+}
+
+// صفحة الإدارة: تقارير كل الموظفين
+async function viewAdminDaily(main) {
+  const F = S.admDaily || (S.admDaily = { from: today(), to: today(), staff: '' });
+  let q = sb.from('chat_logs').select('*').gte('log_date', F.from).lte('log_date', F.to);
+  if (F.staff) q = q.eq('staff_id', F.staff);
+  const { data: rows, error } = await q.order('created_at', { ascending: false }).limit(3000);
+  if (error) { main.innerHTML = `<div class="warn">التقرير اليومي غير مفعّل بعد في قاعدة البيانات (ملف supabase/04_chat_reports.sql).<br><small>${esc(error.message)}</small></div>`; return; }
+  const ids = [...new Set([...S.staff.filter(s => s.active && s.role === 'sales').map(s => s.id), ...rows.map(r => r.staff_id)])]
+    .filter(id => !F.staff || id === F.staff);
+  const per = ids.map(id => {
+    const mine = rows.filter(r => r.staff_id === id);
+    const n = k => mine.filter(r => r.result === k).length;
+    return { id, total: mine.length, good: n('registered') + n('reserved'), n };
+  }).sort((a, b) => b.total - a.total);
+  main.innerHTML = `<div class="head"><h1>التقارير اليومية للمبيعات</h1></div>
+    <div class="filters">
+      <label>من <input type="date" id="dFrom" value="${esc(F.from)}"></label>
+      <label>إلى <input type="date" id="dTo" value="${esc(F.to)}"></label>
+      <button class="btn sm" id="dToday">اليوم</button><button class="btn sm" id="dYest">أمس</button><button class="btn sm" id="dWeek">آخر 7 أيام</button>
+      <select id="dStaff">${staffOpts(F.staff, 'كل الموظفين')}</select>
+    </div>
+    ${chatSummary(rows)}
+    <h2>حسب الموظف</h2>
+    ${table([
+      { t: 'الموظف', f: r => `<b>${esc(staffName(r.id))}</b>` },
+      { t: 'المحادثات', num: true, f: r => r.total || '<span class="badge b-bad">0 لم يسجّل</span>' },
+      ...Object.keys(CHAT_RESULT).map(k => ({ t: CHAT_RESULT[k], num: true, f: r => r.n(k) || '' })),
+      { t: 'التحويل', num: true, f: r => r.total ? Math.round(r.good * 100 / r.total) + '%' : '—' },
+      { t: '', f: r => `<button class="btn sm" data-only="${r.id}">التفاصيل</button>` }
+    ], per)}
+    <h2>كل المحادثات (${rows.length})</h2>
+    ${chatTable(rows, true)}`;
+  const set = (a, b) => { F.from = a; F.to = b; route(); };
+  $('#dFrom').onchange = e => set(e.target.value || today(), F.to < e.target.value ? e.target.value : F.to);
+  $('#dTo').onchange = e => set(F.from, e.target.value || today());
+  $('#dToday').onclick = () => set(today(), today());
+  $('#dYest').onclick = () => { const y = addDays(today(), -1); set(y, y); };
+  $('#dWeek').onclick = () => set(addDays(today(), -6), today());
+  $('#dStaff').onchange = e => { F.staff = e.target.value; route(); };
+  $$('[data-only]', main).forEach(b => b.onclick = () => { F.staff = b.dataset.only; route(); });
+  bindChatRows(main, rows);
 }
 
 /* ---------------------------------------------------------------------
