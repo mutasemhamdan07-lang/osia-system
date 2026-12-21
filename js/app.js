@@ -167,13 +167,15 @@ function renderLogin(msg) {
   app.innerHTML = `<div class="login"><h1>نظام أوسيا</h1><p class="muted">تسجيل دخول الفريق</p>
     ${msg ? `<div class="warn">${esc(msg)}</div>` : ''}
     <form id="lf"><label>البريد الإلكتروني<input name="email" type="email" required autocomplete="username"></label>
-    <label>كلمة المرور<input name="password" type="password" required autocomplete="current-password"></label>
+    <label>كلمة المرور<input name="password" id="lpw" type="password" required autocomplete="current-password"></label>
+    <label class="chk"><input type="checkbox" id="showpw"> إظهار كلمة المرور</label>
     <button class="btn primary" type="submit">دخول</button></form></div>`;
+  $('#showpw').onchange = e => { $('#lpw').type = e.target.checked ? 'text' : 'password'; };
   $('#lf').addEventListener('submit', async e => {
     e.preventDefault();
     const f = formData(e.target);
-    const { error } = await sb.auth.signInWithPassword({ email: f.email, password: f.password });
-    if (error) renderLogin('البريد أو كلمة المرور غير صحيحة');
+    const { error } = await sb.auth.signInWithPassword({ email: String(f.email).trim().toLowerCase(), password: f.password });
+    if (error) renderLogin(/invalid/i.test(error.message) ? 'البريد أو كلمة المرور غير صحيحة. تأكد أن لوحة المفاتيح على اللغة الإنجليزية.' : 'تعذر الدخول: ' + error.message);
     else boot();
   });
 }
