@@ -890,10 +890,11 @@ async function viewInvoice(main, id) {
   const waText = `مرحبًا ${l.full_name} 🌷\nفاتورة أكاديمية أوسيا رقم ${e.invoice_no}\nالبرنامج: ${prog.name_ar || ''}\nالمبلغ المطلوب: ${usd(amount)}${paid > 0 ? `\nالمدفوع: ${usd(paid)}\nالمتبقي: ${usd(balance)}` : ''}\nتاريخ الاستحقاق: ${dmy(due)}\n\nسأرسل لك ملف الفاتورة PDF مع طرق الدفع.`;
 
   main.innerHTML = `<div class="actions no-print" style="margin-bottom:12px">
-      <button class="btn primary" id="print">⬇ تنزيل PDF / طباعة</button>
+      <button class="btn primary" id="pdf">⬇ تنزيل PDF</button>
+      <button class="btn" id="print">🖨 طباعة</button>
       ${waBtn(l.phone, waText, 'إرسال رسالة للطالب واتساب')}
       <a class="btn" href="#/enrollment/${e.id}">رجوع</a></div>
-    <p class="muted no-print">لإرسال الفاتورة: اضغط "تنزيل PDF"، واختر من خانة الطابعة <b>حفظ بتنسيق PDF</b> ثم <b>حفظ</b>، وفعّل خيار <b>رسومات الخلفية</b> إن ظهر. بعدها أرفق الملف في محادثة الطالب على واتساب.</p>
+    <p class="muted no-print">اضغط "تنزيل PDF" فيُحفظ ملف الفاتورة على جهازك مباشرة، ثم أرفقه في محادثة الطالب على واتساب.</p>
   <div class="iv" dir="ltr">
     <header class="iv-head">
       <div class="iv-shape"></div>
@@ -970,6 +971,43 @@ async function viewInvoice(main, id) {
     const t = document.title; document.title = pdfName;
     window.print(); setTimeout(() => { document.title = t; }, 1500);
   };
+  $('#pdf').onclick = async (ev) => {
+    const b = ev.currentTarget, label = b.textContent;
+    b.disabled = true; b.textContent = '⏳ جارٍ تجهيز الملف...';
+    try { await downloadInvoicePdf($(".iv"), `OSIA-${e.invoice_no}`); }
+    catch (err) { console.error(err); toast('تعذّر إنشاء الملف، استخدم زر الطباعة واختر حفظ PDF', true); }
+    finally { b.disabled = false; b.textContent = label; }
+  };
+}
+
+
+/* تنزيل الفاتورة ملف PDF مباشرة: المتصفح نفسه يرسم النص (html-to-image)
+   فيبقى العربي سليمًا، ثم توضع الصورة في صفحة A4 (jsPDF). */
+const loadScript = src => new Promise((ok, no) => {
+  if (document.querySelector(`script[src="${src}"]`)) return ok();
+  const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = no; document.head.appendChild(s);
+});
+async function downloadInvoicePdf(node, name) {
+  await Promise.all([
+    loadScript('https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js'),
+    loadScript('https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js'),
+  ]);
+  if (document.fonts && document.fonts.ready) await document.fonts.ready;
+  const W = 794, H = node.scrollHeight;
+  const opts = { pixelRatio: 2, width: W, backgroundColor: '#ffffff', cacheBust: true,
+    style: { width: W + 'px', maxWidth: W + 'px', margin: '0', boxShadow: 'none' } };
+  await window.htmlToImage.toPng(node, opts); // تسخين أول (تحميل الخطوط والصور)
+  const img = await window.htmlToImage.toPng(node, opts);
+  const { jsPDF } = window.jspdf;
+  const pdf = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
+  const pw = 210, ph = 297, h = H * pw / W;
+  if (h <= ph) pdf.addImage(img, 'PNG', 0, 0, pw, h);
+  else { const k = ph / h; pdf.addImage(img, 'PNG', (pw - pw * k) / 2, 0, pw * k, ph); }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(pdf.output('blob'));
+  a.download = name.replace(/[\\/:*?"<>|]/g, '-') + '.pdf';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 
 /* ---------------------------------------------------------------------
