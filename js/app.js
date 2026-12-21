@@ -184,6 +184,7 @@ function renderLogin(msg) {
 const NAV = [
   { h: '#/today', t: 'مهامي اليوم', i: '📋' },
   { h: '#/leads', t: 'العملاء والمتابعات', i: '👥' },
+  { h: '#/pipeline', t: 'لوحة مراحل البيع', i: '🧭' },
   { h: '#/daily', t: 'تقريري اليومي', i: '💬' },
   { h: '#/enrollments', t: 'التسجيلات والدفعات', i: '💳' },
   { h: '#/certificates', t: 'الشهادات', i: '🎓', ops: true },
@@ -245,6 +246,7 @@ const ROUTES = [
   [/^#\/admin\/ads$/, viewAdAccounts, true],
   [/^#\/admin\/daily$/, viewAdminDaily, true],
   [/^#\/daily$/, viewMyDaily],
+  [/^#\/pipeline$/, viewPipeline],
   [/^#\/admin\/users$/, viewUsers, true],
   [/^#\/admin\/settings$/, viewSettings, true]
 ];
@@ -371,7 +373,16 @@ async function viewToday(main) {
 /* ---------------------------------------------------------------------
    2) العملاء والمتابعات
    --------------------------------------------------------------------- */
-function leadForm(lead = {}, after) {
+// أسماء الحسابات الإعلانية (متاحة لكل الموظفين بدون الأرقام المالية)
+async function adList() {
+  if (!S.adList) { const { data } = await sb.rpc('ad_account_list'); S.adList = Array.isArray(data) ? data : []; }
+  return S.adList;
+}
+const adOpts = sel => `<option value="">— غير معروف —</option>` + (S.adList || []).map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
+const adName = id => ((S.adList || []).find(a => a.id === id) || {}).name || '';
+
+async function leadForm(lead = {}, after) {
+  await adList();
   const isNew = !lead.id;
   modal(isNew ? 'عميل جديد' : 'تعديل بيانات العميل', `
     <label>الاسم الكامل *<input name="full_name" required value="${esc(lead.full_name)}"></label>
@@ -381,6 +392,7 @@ function leadForm(lead = {}, after) {
     <label>التخصص / المهنة<input name="specialty" value="${esc(lead.specialty)}"></label>
     <label>البرنامج المهتم به<select name="program_id">${programOpts(lead.program_id)}</select></label>
     <label>المصدر<select name="source">${opts(L.source, lead.source || 'facebook')}</select></label>
+    <label>الحساب الإعلاني<select name="ad_account_id">${adOpts(lead.ad_account_id)}</select></label>
     <label>الحملة / الإعلان<input name="campaign" value="${esc(lead.campaign)}"></label>
     <label>البائع المسؤول<select name="owner_id" ${!isNew && !isAdmin() ? 'disabled' : ''}>${staffOpts(lead.owner_id || S.me.id)}</select></label>
     <label>الحالة<select name="status">${opts(L.status, lead.status || 'new')}</select></label>
@@ -471,6 +483,14 @@ async function viewLead(main, id) {
     sb.from('cohorts').select('id,title,program_id,start_date,status').in('status', ['collecting', 'scheduled', 'running']).order('start_date')
   ]);
   if (fail(error)) return;
+  const enIds = (ens || []).map(x => x.id);
+  const [{ data: lpays }, { data: lchats }, { data: lbals }] = await Promise.all([
+    enIds.length ? sb.from('payments').select('id,enrollment_id,receipt_no,amount,paid_at,created_at,verified,created_by').in('enrollment_id', enIds) : Promise.resolve({ data: [] }),
+    sb.from('chat_logs').select('*').eq('lead_id', id),
+    enIds.length ? sb.from('enrollment_balances').select('enrollment_id,paid,balance').in('enrollment_id', enIds) : Promise.resolve({ data: [] })
+  ]);
+  await adList();
+  const journey = leadJourney(lead, fus || [], ens || [], lpays || [], lchats || [], lbals || []);
   const pn = progName(lead.program_id);
   const vars = { name: lead.full_name, program: pn, seller: staffName(lead.owner_id) };
   const cohort = (cohorts || []).find(c => c.id === lead.cohort_id);
@@ -488,7 +508,7 @@ async function viewLead(main, id) {
       <dt>التخصص</dt><dd>${esc(lead.specialty || '—')}</dd>
       <dt>البرنامج</dt><dd>${esc(pn)}</dd>
       <dt>الدفعة المنتظرة</dt><dd><select id="cohortSel"><option value="">— غير محددة —</option>${(cohorts || []).filter(c => c.program_id === lead.program_id || c.id === lead.cohort_id).map(c => `<option value="${c.id}" ${c.id === lead.cohort_id ? 'selected' : ''}>${esc(c.title || '')} ${esc(c.start_date || '')}</option>`).join('')}</select></dd>
-      <dt>المصدر</dt><dd>${esc(L.source[lead.source])} ${lead.campaign ? '— ' + esc(lead.campaign) : ''}</dd>
+      <dt>المصدر</dt><dd>${esc(L.source[lead.source])} ${lead.ad_account_id ? '— <b dir="ltr">' + esc(adName(lead.ad_account_id)) + '</b>' : ''} ${lead.campaign ? '— ' + esc(lead.campaign) : ''}</dd>
       <dt>البائع</dt><dd>${esc(staffName(lead.owner_id))}</dd>
       <dt>درجة الاهتمام</dt><dd>${badge(L.temperature, lead.temperature)}</dd>
       <dt>الاعتراض</dt><dd>${esc(L.objection[lead.objection] || '—')} ${lead.objection_details ? '— ' + esc(lead.objection_details) : ''}</dd>
@@ -517,9 +537,7 @@ async function viewLead(main, id) {
     { t: 'الحالة', f: r => badge(L.enroll, r.status) },
     { t: 'التاريخ', f: r => esc(fdate(r.created_at)) }
   ], ens || [], r => '#/enrollment/' + r.id)}
-  <h2>سجل المتابعات</h2>
-  ${(fus || []).length ? `<ul class="timeline">${fus.map(x => `<li><div class="meta">${esc(fdt(x.created_at))} — ${esc(staffName(x.by_id))} — ${esc(L.channel[x.channel] || '')}${x.next_follow_up ? ' — المتابعة التالية: ' + esc(x.next_follow_up) : ''}</div>
-    ${x.result ? `<b>${esc(x.result)}</b><br>` : ''}${esc(x.notes || '')}</li>`).join('')}</ul>` : '<div class="empty">لا توجد متابعات بعد</div>'}`;
+  ${journey}`;
 
   $('#edit').onclick = () => leadForm(lead);
   $('#enroll').onclick = () => enrollForm(lead, cohorts || []);
@@ -1128,6 +1146,60 @@ async function viewAdAccounts(main) {
       <p class="muted">إذا أعلن أكثر من حساب عن البرنامج نفسه، تُقسم تسجيلات البرنامج بينها حسب نسبة صرف كل حساب. الأرخص تكلفة في الأعلى.</p>`;
   })().catch(err => { console.error(err); $('#acBody').innerHTML = `<div class="warn">تعذّر حساب التكلفة: ${esc(err.message)}</div>`; });
 
+  // ===== روابط التتبع + العملاء القادمون من كل حساب =====
+  const trackBox = document.createElement('div');
+  const base = location.origin + location.pathname.replace(/[^/]*$/, '') + 'register.html';
+  trackBox.innerHTML = `<h2 style="margin-top:22px">روابط التتبع للإعلانات</h2>
+    <p class="muted">اصنع رابطًا لكل إعلان وضعه في الإعلان (زر «سجّل الآن» أو في أول رسالة). من يسجّل من الرابط يدخل النظام وحده كعميل جديد، مع اسم الحساب الإعلاني والحملة، ويوزَّع تلقائيًا على موظف مبيعات.</p>
+    <div class="card"><form class="f" id="lk">
+      <label>الحساب الإعلاني<select name="a"><option value="">—</option>${rows.filter(r => r.active).map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('')}</select></label>
+      <label>المنصة<select name="s">${opts({ facebook: 'فيسبوك', instagram: 'إنستغرام', whatsapp: 'واتساب', messenger: 'ماسنجر', other: 'أخرى' }, 'facebook')}</select></label>
+      <label class="full">البرنامج (يظهر للعميل مباشرة)<select name="p">${programOpts(null, '— يختار العميل بنفسه —')}</select></label>
+      <label class="full">اسم الحملة أو الإعلان (اختياري)<input name="c" placeholder="مثال: إعلان فيديو ديسمبر"></label>
+      <div class="full"><input id="lkOut" readonly dir="ltr" style="width:100%;background:#f6f8fb">
+        <div class="actions" style="margin-top:6px"><button type="button" class="btn primary" id="lkCopy">نسخ الرابط</button><a class="btn" id="lkOpen" target="_blank" rel="noopener">فتح النموذج</a></div></div>
+    </form></div>
+    <h2>العملاء القادمون من كل حساب (${esc(AF.from)} إلى ${esc(AF.to)})</h2>
+    <div id="srcBody"><div class="empty">جارٍ الحساب…</div></div>`;
+  main.appendChild(trackBox);
+  const lk = $('#lk');
+  const mk = () => {
+    const f = formData(lk), u = new URLSearchParams();
+    if (f.a) u.set('a', f.a); if (f.p) u.set('p', f.p); if (f.c) u.set('c', f.c); if (f.s && f.s !== 'facebook') u.set('s', f.s);
+    const url = base + (u.toString() ? '?' + u : '');
+    $('#lkOut').value = url; $('#lkOpen').href = url;
+  };
+  lk.addEventListener('input', mk); lk.addEventListener('change', mk); mk();
+  $('#lkCopy').onclick = async () => { try { await navigator.clipboard.writeText($('#lkOut').value); toast('تم نسخ الرابط'); } catch { $('#lkOut').select(); toast('انسخ الرابط يدويًا (Ctrl + C)'); } };
+  (async () => {
+    const toTs = addDays(AF.to, 1);
+    const { data: ls } = await sb.from('leads').select('id,ad_account_id,status').not('ad_account_id', 'is', null).gte('created_at', AF.from).lt('created_at', toTs);
+    const ids = (ls || []).map(x => x.id);
+    let en = [];
+    for (let i = 0; i < ids.length; i += 200) {
+      const { data } = await sb.from('enrollments').select('lead_id,agreed_price,status').in('lead_id', ids.slice(i, i + 200));
+      en = en.concat((data || []).filter(x => !['refunded', 'withdrawn'].includes(x.status)));
+    }
+    const spendBy = {};
+    const { data: lg } = await sb.from('ad_account_log').select('account_id,daily_spend').gte('log_date', AF.from).lte('log_date', AF.to);
+    (lg || []).forEach(x => { spendBy[x.account_id] = (spendBy[x.account_id] || 0) + Number(x.daily_spend || 0); });
+    const out = rows.map(r => {
+      const mine = (ls || []).filter(x => x.ad_account_id === r.id), mids = new Set(mine.map(x => x.id));
+      const e = en.filter(x => mids.has(x.lead_id));
+      return { name: r.name, leads: mine.length, regs: e.length, rev: e.reduce((s2, x) => s2 + Number(x.agreed_price || 0), 0), spend: spendBy[r.id] || 0 };
+    }).filter(x => x.leads || x.spend).sort((a, b2) => b2.leads - a.leads);
+    $('#srcBody').innerHTML = out.length ? table([
+      { t: 'الحساب', f: x => `<b dir="ltr">${esc(x.name)}</b>` },
+      { t: 'عملاء جاؤوا منه', num: true, f: x => x.leads },
+      { t: 'سجّلوا', num: true, f: x => x.regs },
+      { t: 'نسبة التحويل', num: true, f: x => x.leads ? Math.round(x.regs * 100 / x.leads) + '%' : '—' },
+      { t: 'الصرف', num: true, f: x => money(x.spend) },
+      { t: 'تكلفة العميل', num: true, f: x => x.leads && x.spend ? money(Math.round(x.spend / x.leads * 100) / 100) : '—' },
+      { t: 'تكلفة التسجيل', num: true, f: x => x.regs && x.spend ? money(Math.round(x.spend / x.regs * 100) / 100) : '—' },
+      { t: 'المبيعات', num: true, f: x => money(x.rev) }
+    ], out) : '<div class="empty">لا يوجد بعد عملاء مربوطون بحساب إعلاني في هذه الفترة. استخدم روابط التتبع، أو اختر الحساب الإعلاني في ملف العميل وفي التقرير اليومي.</div>';
+  })().catch(err => { console.error(err); $('#srcBody').innerHTML = `<div class="warn">${esc(err.message)}</div>`; });
+
   const norm = t => String(t || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim();
   const adq = $('#adq');
   adq.oninput = () => {
@@ -1236,13 +1308,13 @@ async function linkChatToLead(f) {
   const digits = String(f.phone || '').replace(/\D/g, '');
   if (digits.length < 7) return null;
   const tail = digits.slice(-9);
-  const { data: found } = await sb.from('leads').select('id,status,program_id,full_name').ilike('phone', `%${tail}%`).order('created_at', { ascending: false }).limit(1);
+  const { data: found } = await sb.from('leads').select('id,status,program_id,full_name,ad_account_id').ilike('phone', `%${tail}%`).order('created_at', { ascending: false }).limit(1);
   let lead = found && found[0];
   const status = CHAT_LEAD_STATUS[f.result];
   const objection = f.result === 'price' ? 'price' : f.result === 'time' ? 'time' : null;
   if (!lead) {
     if (!CHAT_FOLLOW.includes(f.result)) return null;
-    const ins = { full_name: f.contact_name, phone: f.phone, program_id: f.program_id, source: CHAT_SOURCE[f.channel] || 'other', status: status || 'contacted', owner_id: S.me.id };
+    const ins = { full_name: f.contact_name, phone: f.phone, program_id: f.program_id, source: CHAT_SOURCE[f.channel] || 'other', status: status || 'contacted', owner_id: S.me.id, ad_account_id: f.ad_account_id };
     if (objection) ins.objection = objection;
     const { data, error } = await sb.from('leads').insert(ins).select('id').single();
     if (error) { console.error(error); return null; }
@@ -1252,6 +1324,7 @@ async function linkChatToLead(f) {
     if (status && !['enrolled'].includes(lead.status) && !(lead.status === 'reserved' && status !== 'not_interested')) patch.status = status;
     if (objection) patch.objection = objection;
     if (!lead.program_id && f.program_id) patch.program_id = f.program_id;
+    if (!lead.ad_account_id && f.ad_account_id) patch.ad_account_id = f.ad_account_id;
     if (!lead.full_name && f.contact_name) patch.full_name = f.contact_name;
     if (Object.keys(patch).length) await sb.from('leads').update(patch).eq('id', lead.id);
   }
@@ -1262,14 +1335,16 @@ async function linkChatToLead(f) {
   return lead.id;
 }
 
-function chatForm(c, onDone) {
+async function chatForm(c, onDone) {
   const isNew = !c.id;
+  await adList();
   const form = modal(isNew ? 'محادثة جديدة' : 'تعديل المحادثة', `
     <label>نتيجة المحادثة *<select name="result" required>${opts(CHAT_RESULT, c.result, 'اختر النتيجة')}</select></label>
     <label>القناة<select name="channel">${opts(L.channel, c.channel || 'whatsapp')}</select></label>
     <label>اسم العميل<input name="contact_name" value="${esc(c.contact_name || '')}"></label>
     <label>الهاتف<input name="phone" dir="ltr" value="${esc(c.phone || '')}"></label>
     <label class="full">الدورة / الدبلوم الذي سأل عنه<select name="program_id">${programOpts(c.program_id, '— غير محدد —')}</select></label>
+    <label>من أي إعلان جاء؟<select name="ad_account_id">${adOpts(c.ad_account_id)}</select></label>
     <label>التاريخ<input type="date" name="log_date" value="${esc(c.log_date || today())}"></label>
     ${isNew ? `<label id="nfWrap">موعد المتابعة القادمة<input type="date" name="next_follow_up" value="${esc(addDays(today(), 1))}"></label>` : ''}
     <label class="full">ملاحظات<textarea name="notes" placeholder="مثال: سأل عن التقسيط، سيرد بعد الراتب">${esc(c.notes || '')}</textarea></label>
@@ -1280,6 +1355,7 @@ function chatForm(c, onDone) {
     if (isNew) {
       if (CHAT_FOLLOW.includes(f.result) && !f.phone && !confirm('لم تكتب رقم الهاتف، لذلك لن يُضاف العميل إلى المتابعات. هل تريد الحفظ هكذا؟')) return false;
       if (f.phone) f.lead_id = await linkChatToLead(f);
+      f.ad_account_id = f.ad_account_id || null;
       if (!CHAT_FOLLOW.includes(f.result)) f.next_follow_up = null;
     }
     const q = isNew ? sb.from('chat_logs').insert(f) : sb.from('chat_logs').update(f).eq('id', c.id);
@@ -1709,6 +1785,113 @@ function certStudentForm(body) {
   const pf = $('input[name=paid_full]', form), rw = $('#remWrap', form);
   const sync = () => { rw.style.display = pf.checked ? 'none' : ''; };
   pf.addEventListener('change', sync); sync();
+}
+
+/* رحلة العميل: مراحل البيع + خط زمني واحد لكل ما حدث معه */
+function leadJourney(lead, fus, ens, pays, chats, bals) {
+  const act = ens.filter(e => !['withdrawn', 'refunded'].includes(e.status));
+  const paidAny = pays.length > 0;
+  const balOf = id => (bals.find(b => b.enrollment_id === id) || {});
+  const paidFull = act.some(e => Number(balOf(e.id).balance) <= 0.004 && pays.some(p => p.enrollment_id === e.id));
+  const att = act.some(e => e.attendance_ok), cert = act.some(e => e.certificate_no);
+  const touched = fus.length > 0 || chats.length > 0 || lead.status !== 'new';
+  const interested = ['interested', 'waiting', 'reserved', 'enrolled'].includes(lead.status) || act.length > 0;
+  const lost = ['not_interested', 'lost'].includes(lead.status);
+  const steps = [
+    ['وصل العميل', true], ['تم التواصل', touched], ['مهتم', interested], ['فاتورة / حجز', act.length > 0],
+    ['دفع أول دفعة', paidAny], ['سدّد كامل المبلغ', paidFull], ['أكمل الحضور', att], ['استلم الشهادة', cert]
+  ];
+  const cur = steps.reduce((k, st, i) => st[1] ? i : k, 0);
+  const days = (a, b) => Math.max(0, Math.round((new Date(b) - new Date(a)) / 864e5));
+  const firstEn = act.length ? act.map(e => e.created_at).sort()[0] : null;
+  const firstPay = paidAny ? pays.map(p => p.paid_at).sort()[0] : null;
+  const ev = [];
+  ev.push({ t: lead.created_at, i: '🟢', h: `وصل العميل من ${L.source[lead.source] || lead.source}${lead.ad_account_id ? ' — حساب ' + adName(lead.ad_account_id) : ''}${lead.campaign ? ' — ' + lead.campaign : ''}`, d: `${lead.created_by ? 'أضافه ' + staffName(lead.created_by) : 'سجّل بنفسه من رابط الإعلان'}${lead.program_id ? ' — سأل عن ' + progName(lead.program_id) : ''}` });
+  chats.forEach(c => ev.push({ t: c.created_at, i: '💬', h: `محادثة (${L.channel[c.channel] || c.channel}): ${CHAT_RESULT[c.result] || c.result}`, d: [staffName(c.staff_id), c.notes].filter(Boolean).join(' — ') }));
+  fus.forEach(x => ev.push({ t: x.created_at, i: '📞', h: `متابعة (${L.channel[x.channel] || ''})${x.result ? ': ' + x.result : ''}`, d: [staffName(x.by_id), x.notes, x.next_follow_up ? 'المتابعة التالية: ' + x.next_follow_up : ''].filter(Boolean).join(' — ') }));
+  ens.forEach(e => {
+    ev.push({ t: e.created_at, i: '🧾', h: `فاتورة ${e.invoice_no}: ${progName(e.program_id)} بمبلغ ${money(e.agreed_price)}`, d: `البائع: ${staffName(e.seller_id)} — الحالة: ${L.enroll[e.status] || e.status}`, href: '#/enrollment/' + e.id });
+    if (e.certificate_issued_at || e.certificate_no) ev.push({ t: (e.certificate_issued_at || e.created_at) + 'T23:00:00', i: '🎓', h: `صدرت الشهادة ${e.certificate_no || ''}`, d: L.cert[e.cert_body] || '' });
+  });
+  pays.forEach(p => ev.push({ t: p.paid_at + 'T' + (p.created_at ? String(p.created_at).slice(11, 19) : '12:00:00'), i: '💵', h: `دفعة ${money(p.amount)} — سند ${p.receipt_no}`, d: (p.verified ? 'مؤكدة' : 'بانتظار التأكيد') + ' — سجّلها ' + staffName(p.created_by), href: canVerify() ? '#/receipt/' + p.id : null }));
+  ev.sort((a, b) => String(b.t).localeCompare(String(a.t)));
+  const stat = [
+    ['عمر العميل في النظام', days(lead.created_at, new Date()) + ' يوم'],
+    ['عدد مرات التواصل', fus.length + chats.length],
+    ['من الوصول إلى الفاتورة', firstEn ? days(lead.created_at, firstEn) + ' يوم' : '—'],
+    ['من الفاتورة إلى أول دفعة', firstEn && firstPay ? days(firstEn, firstPay) + ' يوم' : '—']
+  ];
+  return `<h2>رحلة العميل</h2>
+    <div class="card"><div class="jr ${lost ? 'lost' : ''}">${steps.map((st, i) => `<div class="jr-s ${st[1] ? 'done' : ''} ${i === cur ? 'cur' : ''}"><span class="dot">${st[1] ? '✓' : i + 1}</span><span class="lb">${esc(st[0])}</span></div>`).join('')}</div>
+      ${lost ? `<div class="warn" style="margin-top:10px">توقفت الرحلة: ${esc(L.status[lead.status])}${lead.objection ? ' — الاعتراض: ' + esc(L.objection[lead.objection]) : ''}</div>` : ''}
+      <div class="table-wrap" style="margin-top:12px"><table><tbody><tr>${stat.map(x => `<td><span class="muted">${esc(x[0])}</span><br><b>${esc(String(x[1]))}</b></td>`).join('')}</tr></tbody></table></div></div>
+    <h2>كل ما حدث مع العميل (${ev.length})</h2>
+    <ul class="timeline">${ev.map(x => `<li><div class="meta">${x.i} ${esc(fdt(x.t))}</div><b>${x.href ? `<a href="${x.href}">${esc(x.h)}</a>` : esc(x.h)}</b>${x.d ? `<br>${esc(x.d)}` : ''}</li>`).join('')}</ul>`;
+}
+
+
+/* ---------------------------------------------------------------------
+   لوحة مراحل البيع: كل عميل بطاقة في عمود حالته. اسحب البطاقة لتغيير المرحلة
+   --------------------------------------------------------------------- */
+const PIPE = ['new', 'contacted', 'interested', 'waiting', 'reserved', 'enrolled'];
+async function viewPipeline(main) {
+  const F = S.pipeF || (S.pipeF = { owner: S.me.role === 'sales' ? S.me.id : '', program: '', q: '' });
+  let q = sb.from('leads').select('id,full_name,phone,program_id,status,owner_id,next_follow_up,last_contact_at,created_at,source,campaign,objection')
+    .in('status', PIPE).order('updated_at', { ascending: false }).limit(1500);
+  if (F.owner) q = q.eq('owner_id', F.owner);
+  if (F.program) q = q.eq('program_id', F.program);
+  const { data, error } = await q;
+  if (fail(error)) return;
+  const t = today(), monthAgo = addDays(t, -30);
+  const qn = F.q.trim().toLowerCase();
+  const rows = data.filter(r => (r.status !== 'enrolled' || String(r.created_at) >= monthAgo) &&
+    (!qn || ((r.full_name || '') + ' ' + r.phone).toLowerCase().includes(qn)));
+  const idle = r => Math.floor((Date.now() - new Date(r.last_contact_at || r.created_at)) / 864e5);
+  const card = r => {
+    const late = r.next_follow_up && r.next_follow_up < t, due = r.next_follow_up === t, d = idle(r);
+    return `<div class="pc ${late ? 'late' : ''}" draggable="true" data-id="${r.id}">
+      <a href="#/lead/${r.id}" class="nm">${esc(r.full_name || r.phone)}</a>
+      <div class="sm">${esc(r.program_id ? progName(r.program_id) : '—')}</div>
+      <div class="ft"><span>${esc(staffName(r.owner_id))}</span>
+        <span class="${late ? 'red' : due ? 'orange' : ''}">${r.next_follow_up ? (late ? '⚠ متأخر ' : due ? '📌 اليوم ' : '📅 ') + esc(r.next_follow_up.slice(5)) : (r.status === 'enrolled' ? '' : '⚠ بلا موعد')}</span></div>
+      ${d >= 3 && r.status !== 'enrolled' ? `<div class="idle">لم يُتواصل معه منذ ${d} يوم</div>` : ''}
+      ${r.objection ? `<div class="sm">اعتراض: ${esc(L.objection[r.objection])}</div>` : ''}
+      <select class="mv" data-mv="${r.id}">${PIPE.map(s => `<option value="${s}" ${s === r.status ? 'selected' : ''}>${esc(L.status[s])}</option>`).join('')}<option value="not_interested">غير مهتم</option><option value="lost">فُقد</option></select>
+    </div>`;
+  };
+  const late = rows.filter(r => r.status !== 'enrolled' && r.next_follow_up && r.next_follow_up < t).length;
+  const noDate = rows.filter(r => r.status !== 'enrolled' && !r.next_follow_up).length;
+  main.innerHTML = `<div class="head"><h1>لوحة مراحل البيع</h1><a class="btn primary" href="#/leads?new=1">+ عميل جديد</a></div>
+    <div class="filters">
+      <input id="pq" type="search" placeholder="🔍 بحث بالاسم أو الرقم" value="${esc(F.q)}">
+      <select id="po">${staffOpts(F.owner, 'كل البائعين')}</select>
+      <select id="pp">${programOpts(F.program, 'كل البرامج')}</select>
+    </div>
+    <p class="muted">اسحب البطاقة إلى عمود آخر لتغيير مرحلة العميل (أو غيّرها من القائمة أسفل البطاقة). ${late ? `<b class="red">${late} عميل متابعته متأخرة.</b>` : ''} ${noDate ? `<b class="orange">${noDate} عميل بلا موعد متابعة.</b>` : ''} عمود «مسجّل» يعرض آخر 30 يومًا.</p>
+    <div class="board">${PIPE.map(s => {
+      const col = rows.filter(r => r.status === s);
+      return `<div class="col" data-col="${s}"><div class="ch">${esc(L.status[s])} <span class="badge">${col.length}</span></div>${col.map(card).join('') || '<div class="empty sm">—</div>'}</div>`;
+    }).join('')}</div>`;
+  const move = async (id, status) => {
+    const r = rows.find(x => x.id === id); if (!r || r.status === status) return;
+    const upd = { status, updated_at: new Date().toISOString() };
+    if (CLOSED.includes(status)) upd.next_follow_up = null;
+    const { error } = await sb.from('leads').update(upd).eq('id', id);
+    if (fail(error)) return;
+    await sb.from('follow_ups').insert({ lead_id: id, channel: 'other', result: `نُقل من «${L.status[r.status]}» إلى «${L.status[status]}»`, next_follow_up: CLOSED.includes(status) ? null : r.next_follow_up });
+    toast('تم نقل العميل إلى ' + L.status[status]); route();
+  };
+  $$('.pc', main).forEach(c => c.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', c.dataset.id); c.classList.add('drag'); }));
+  $$('.pc', main).forEach(c => c.addEventListener('dragend', () => c.classList.remove('drag')));
+  $$('.col', main).forEach(col => {
+    col.addEventListener('dragover', e => { e.preventDefault(); col.classList.add('over'); });
+    col.addEventListener('dragleave', () => col.classList.remove('over'));
+    col.addEventListener('drop', e => { e.preventDefault(); col.classList.remove('over'); move(e.dataTransfer.getData('text/plain'), col.dataset.col); });
+  });
+  $$('[data-mv]', main).forEach(s => s.onchange = () => move(s.dataset.mv, s.value));
+  let tm; $('#pq').oninput = e => { clearTimeout(tm); tm = setTimeout(() => { F.q = e.target.value; route(); }, 400); };
+  $('#po').onchange = e => { F.owner = e.target.value; route(); };
+  $('#pp').onchange = e => { F.program = e.target.value; route(); };
 }
 
 /* ---------------------------------------------------------------------
