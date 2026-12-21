@@ -926,7 +926,7 @@ async function viewInvoice(main, id) {
       <thead><tr><th class="c">#</th><th class="l">Program / Description</th><th class="c">Qty</th><th class="r">Price</th><th class="r">Discount</th><th class="r">Amount</th></tr></thead>
       <tbody><tr>
         <td class="c">1</td>
-        <td class="l"><div class="pn" dir="auto">${esc(prog.name_ar || '—')}</div>${goodEn(prog.name_en) ? `<div class="pa">${esc(prog.name_en)}</div>` : ''}
+        <td class="l"><div class="pn" dir="rtl">${esc(prog.name_ar || '—').replace(/\(([A-Za-z0-9 &;\/\-\.]+)\)/g, '<bdi dir="ltr" class="nw">($1)</bdi>')}</div>${goodEn(prog.name_en) ? `<div class="pa">${esc(prog.name_en)}</div>` : ''}
           ${e.scholarship ? `<div class="ps" dir="auto">${esc(e.scholarship)}</div>` : ''}</td>
         <td class="c">1</td>
         <td class="r">${usd(list)}</td>
