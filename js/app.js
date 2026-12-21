@@ -858,18 +858,6 @@ async function viewInvoices(main) {
   await load();
 }
 
-/* تنزيل PDF مباشر (تُحمَّل المكتبة عند الحاجة فقط) */
-function loadScript(src) {
-  return new Promise((res, rej) => { if ([...document.scripts].some(s => s.src === src)) return res(); const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
-}
-async function downloadPdf(el, filename) {
-  try {
-    await loadScript('https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.2/dist/html2pdf.bundle.min.js');
-    await window.html2pdf().set({ margin: [6, 6, 6, 6], filename, image: { type: 'jpeg', quality: 0.96 },
-      html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' }, jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' } }).from(el).save();
-  } catch (e) { console.error(e); toast('تعذر التنزيل المباشر، سيتم فتح نافذة الطباعة لحفظها PDF', true); window.print(); }
-}
-
 async function viewInvoice(main, id) {
   const [{ data: e, error }, { data: bal }, { data: pays }, { data: inst }] = await Promise.all([
     sb.from('enrollments').select('*, leads(full_name,phone,country,city)').eq('id', id).single(),
@@ -891,11 +879,10 @@ async function viewInvoice(main, id) {
   const desc = prog.name_en ? `${esc(prog.name_en)}<div class="ar">${esc(prog.name_ar)}</div>` : esc(prog.name_ar || '—');
   const waText = `مرحبًا ${l.full_name} 🌷\nفاتورة أكاديمية أوسيا رقم ${e.invoice_no}\nالبرنامج: ${prog.name_ar || ''}\nالمبلغ: ${usd(amount)}${Number(b.paid) > 0 ? `\nالمدفوع: ${usd(b.paid)}\nالمتبقي: ${usd(b.balance)}` : ''}\nتاريخ الاستحقاق: ${dmy(due)}\n\nطرق الدفع:\n${st.invoice_pay_bank || ''}\n\n${st.invoice_pay_transfer || ''}`;
   main.innerHTML = `<div class="actions no-print" style="margin-bottom:12px">
-      <button class="btn primary" id="pdf">⬇ تنزيل PDF</button>
-      <button class="btn" id="print">طباعة</button>
+      <button class="btn primary" id="print">⬇ تنزيل PDF / طباعة</button>
       ${waBtn(l.phone, waText, 'إرسال تفاصيل الفاتورة واتساب')}
       <a class="btn" href="#/enrollment/${e.id}">رجوع</a></div>
-    <p class="muted no-print">لإرسال الفاتورة: اضغط "تنزيل PDF"، ثم افتح محادثة الطالب على واتساب وأرفق الملف.</p>
+    <p class="muted no-print">لإرسال الفاتورة: اضغط "تنزيل PDF"، واختر من خانة الطابعة <b>حفظ بتنسيق PDF</b> ثم <b>حفظ</b> (يُحفظ الملف باسم رقم الفاتورة). بعدها أرفق الملف في محادثة الطالب على واتساب.</p>
   <div class="inv" dir="ltr">
     <div class="inv-banner">
       <div class="inv-brand"><div class="inv-logo"><img src="img/logo.png?v=1" alt="OSIA"></div>
@@ -922,7 +909,6 @@ async function viewInvoice(main, id) {
       <div><div class="inv-pay-h">2- Money transfer | <bdi>الحوالات المصرفية</bdi></div>${lines(st.invoice_pay_transfer)}</div></div>
     ${st.invoice_footer ? `<div class="inv-foot">${esc(st.invoice_footer)}</div>` : ''}
   </div>`;
-  $('#pdf').onclick = async ev => { ev.target.disabled = true; await downloadPdf($('.inv', main), `${e.invoice_no} - ${l.full_name}.pdf`); ev.target.disabled = false; };
   $('#print').onclick = () => {
     const t = document.title; document.title = `${e.invoice_no} - ${l.full_name}`;
     window.print(); setTimeout(() => { document.title = t; }, 1000);
