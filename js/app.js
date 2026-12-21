@@ -887,7 +887,7 @@ async function viewInvoice(main, id) {
   const issue = String(e.created_at).slice(0, 10);
   const due = (b && b.next_due_date) || ((inst || []).length ? inst[inst.length - 1].due_date : addDays(issue, 30));
   const st = S.settings;
-  const lines = t => esc(t || '').split('\n').map(x => `<div>${x || '&nbsp;'}</div>`).join('');
+  const lines = t => esc(t || '').split('\n').map(x => `<div dir="auto">${x || '&nbsp;'}</div>`).join('');
   const desc = prog.name_en ? `${esc(prog.name_en)}<div class="ar">${esc(prog.name_ar)}</div>` : esc(prog.name_ar || '—');
   const waText = `مرحبًا ${l.full_name} 🌷\nفاتورة أكاديمية أوسيا رقم ${e.invoice_no}\nالبرنامج: ${prog.name_ar || ''}\nالمبلغ: ${usd(amount)}${Number(b.paid) > 0 ? `\nالمدفوع: ${usd(b.paid)}\nالمتبقي: ${usd(b.balance)}` : ''}\nتاريخ الاستحقاق: ${dmy(due)}\n\nطرق الدفع:\n${st.invoice_pay_bank || ''}\n\n${st.invoice_pay_transfer || ''}`;
   main.innerHTML = `<div class="actions no-print" style="margin-bottom:12px">
@@ -918,8 +918,8 @@ async function viewInvoice(main, id) {
     ${(pays || []).length ? `<div class="inv-sec">Payments received | الدفعات المستلمة</div><table class="inv-items small"><thead><tr><th>Receipt</th><th>Date</th><th>Method</th><th>Amount</th></tr></thead><tbody>
       ${pays.map(p => `<tr><td>${esc(p.receipt_no)}</td><td>${dmy(p.paid_at)}</td><td>${esc(L.method[p.method])}</td><td>${usd(p.amount)}</td></tr>`).join('')}</tbody></table>` : ''}
     <div class="inv-sec">Payment Method</div>
-    <div class="inv-pay"><div><div class="inv-pay-h">1- بنك الاتحاد | Bank transfer</div>${lines(st.invoice_pay_bank)}</div>
-      <div><div class="inv-pay-h">2- الحوالات المصرفية | Money transfer</div>${lines(st.invoice_pay_transfer)}</div></div>
+    <div class="inv-pay"><div><div class="inv-pay-h">1- Bank transfer | <bdi>بنك الاتحاد</bdi></div>${lines(st.invoice_pay_bank)}</div>
+      <div><div class="inv-pay-h">2- Money transfer | <bdi>الحوالات المصرفية</bdi></div>${lines(st.invoice_pay_transfer)}</div></div>
     ${st.invoice_footer ? `<div class="inv-foot">${esc(st.invoice_footer)}</div>` : ''}
   </div>`;
   $('#pdf').onclick = async ev => { ev.target.disabled = true; await downloadPdf($('.inv', main), `${e.invoice_no} - ${l.full_name}.pdf`); ev.target.disabled = false; };
