@@ -262,6 +262,7 @@ create table if not exists public.settings (
 insert into public.settings (key, value) values
   ('academy_name', 'OSIA- Open Skies International Academy'),
   ('invoice_payment_info', ''),
+  ('academy_name_ar', 'أكاديمية أوسيا'),
   ('academy_contact', '00962792707020
 info@osia-open.net'),
   ('invoice_pay_bank', 'اكتب هنا بيانات الحساب البنكي (الاسم، IBAN، SWIFT، العملة)'),

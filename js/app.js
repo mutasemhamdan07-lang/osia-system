@@ -868,50 +868,105 @@ async function viewInvoice(main, id) {
   if (fail(error)) return;
   const l = e.leads || {}, b = bal || { paid: 0, balance: e.agreed_price };
   const prog = S.programs.find(p => p.id === e.program_id) || {};
-  const list = Number(e.list_price || 0), amount = Number(e.agreed_price || 0);
-  const discPct = list > amount && list > 0 ? ((list - amount) / list * 100) : 0;
+  const amount = Number(e.agreed_price || 0);
+  const list = Math.max(Number(e.list_price || 0), amount);
+  const discount = list - amount;
+  const discPct = list > 0 ? discount / list * 100 : 0;
+  const paid = Number(b.paid || 0), balance = Number(b.balance ?? amount);
   const usd = n => '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const dmy = d => { if (!d) return '—'; const [y, m, dd] = String(d).slice(0, 10).split('-'); return `${dd}/${m}/${y}`; };
   const issue = String(e.created_at).slice(0, 10);
-  const due = (b && b.next_due_date) || ((inst || []).length ? inst[inst.length - 1].due_date : addDays(issue, 30));
+  const due = (b && b.next_due_date) || ((inst || []).length ? inst[0].due_date : addDays(issue, 30));
   const st = S.settings;
-  const lines = t => esc(t || '').split('\n').map(x => `<div dir="auto">${x || '&nbsp;'}</div>`).join('');
-  const desc = prog.name_en ? `${esc(prog.name_en)}<div class="ar">${esc(prog.name_ar)}</div>` : esc(prog.name_ar || '—');
-  const waText = `مرحبًا ${l.full_name} 🌷\nفاتورة أكاديمية أوسيا رقم ${e.invoice_no}\nالبرنامج: ${prog.name_ar || ''}\nالمبلغ: ${usd(amount)}${Number(b.paid) > 0 ? `\nالمدفوع: ${usd(b.paid)}\nالمتبقي: ${usd(b.balance)}` : ''}\nتاريخ الاستحقاق: ${dmy(due)}\n\nطرق الدفع:\n${st.invoice_pay_bank || ''}\n\n${st.invoice_pay_transfer || ''}`;
+  const status = balance <= 0 ? { cls: 'paid', en: 'PAID', ar: 'مدفوعة' } : paid > 0 ? { cls: 'part', en: 'PARTIALLY PAID', ar: 'مدفوعة جزئيًا' } : { cls: 'unpaid', en: 'UNPAID', ar: 'غير مدفوعة' };
+  const payLines = t => String(t || '').split('\n').filter(x => x.trim()).map(x => {
+    const m = x.match(/^([A-Za-z ]{2,20}):\s*(.+)$/);
+    return m ? `<div class="pl"><span class="k">${esc(m[1])}</span><span class="v" dir="auto">${esc(m[2])}</span></div>` : `<div class="pl one" dir="auto">${esc(x)}</div>`;
+  }).join('');
+  const contact = String(st.academy_contact || '').split('\n').filter(Boolean);
+  const pdfName = `${e.invoice_no} - ${l.full_name}`;
+  const waText = `مرحبًا ${l.full_name} 🌷\nفاتورة أكاديمية أوسيا رقم ${e.invoice_no}\nالبرنامج: ${prog.name_ar || ''}\nالمبلغ المطلوب: ${usd(amount)}${paid > 0 ? `\nالمدفوع: ${usd(paid)}\nالمتبقي: ${usd(balance)}` : ''}\nتاريخ الاستحقاق: ${dmy(due)}\n\nسأرسل لك ملف الفاتورة PDF مع طرق الدفع.`;
+
   main.innerHTML = `<div class="actions no-print" style="margin-bottom:12px">
       <button class="btn primary" id="print">⬇ تنزيل PDF / طباعة</button>
-      ${waBtn(l.phone, waText, 'إرسال تفاصيل الفاتورة واتساب')}
+      ${waBtn(l.phone, waText, 'إرسال رسالة للطالب واتساب')}
       <a class="btn" href="#/enrollment/${e.id}">رجوع</a></div>
-    <p class="muted no-print">لإرسال الفاتورة: اضغط "تنزيل PDF"، واختر من خانة الطابعة <b>حفظ بتنسيق PDF</b> ثم <b>حفظ</b> (يُحفظ الملف باسم رقم الفاتورة). بعدها أرفق الملف في محادثة الطالب على واتساب.</p>
-  <div class="inv" dir="ltr">
-    <div class="inv-banner">
-      <div class="inv-brand"><div class="inv-logo"><img src="img/logo.png?v=1" alt="OSIA"></div>
-        <div class="inv-org"><b>${esc(st.academy_name || 'OSIA- Open Skies International Academy')}</b>${lines(st.academy_contact)}</div></div>
-      <div class="inv-title">INVOICE</div>
-    </div>
-    <div class="inv-meta">
-      <div><div class="inv-lbl">BILL TO</div><div class="inv-name">${esc(l.full_name)}</div><div>${esc([l.country, l.city].filter(Boolean).join(' - '))}</div><div>${esc(l.phone)}</div></div>
-      <table class="inv-kv"><tr><th>INVOICE #</th><td><b>${esc(e.invoice_no)}</b></td></tr><tr><th>DATE</th><td>${dmy(issue)}</td></tr><tr><th>DUE DATE</th><td>${dmy(due)}</td></tr></table>
-    </div>
-    <table class="inv-items"><thead><tr><th class="l">Description</th><th>QTY</th><th>Price</th><th>Discount</th><th>Amount</th></tr></thead>
-      <tbody><tr><td class="l"><b>${desc}</b>${e.scholarship ? `<div class="ar">${esc(e.scholarship)}</div>` : ''}</td><td>1</td><td>${usd(list || amount)}</td>
-        <td><b>${discPct ? discPct.toFixed(3).replace(/\.?0+$/, '') + '%' : '—'}</b></td><td>${usd(amount)}</td></tr></tbody></table>
-    <div class="inv-totals"><table>
-      <tr class="tot"><th>TOTAL</th><td>${usd(amount)}</td></tr>
-      ${Number(b.paid) > 0 ? `<tr><th>PAID</th><td>${usd(b.paid)}</td></tr><tr class="tot"><th>BALANCE DUE</th><td>${usd(b.balance)}</td></tr>` : ''}
-    </table></div>
-    ${(inst || []).length > 1 ? `<div class="inv-sec">Installments | الدفعات</div><table class="inv-items small"><thead><tr><th>#</th><th>Due date</th><th>Amount</th></tr></thead><tbody>
-      ${inst.map((i, n) => `<tr><td>${n + 1}</td><td>${dmy(i.due_date)}</td><td>${usd(i.amount)}</td></tr>`).join('')}</tbody></table>` : ''}
-    ${(pays || []).length ? `<div class="inv-sec">Payments received | الدفعات المستلمة</div><table class="inv-items small"><thead><tr><th>Receipt</th><th>Date</th><th>Method</th><th>Amount</th></tr></thead><tbody>
-      ${pays.map(p => `<tr><td>${esc(p.receipt_no)}</td><td>${dmy(p.paid_at)}</td><td>${esc(L.method[p.method])}</td><td>${usd(p.amount)}</td></tr>`).join('')}</tbody></table>` : ''}
-    <div class="inv-sec">Payment Method</div>
-    <div class="inv-pay"><div><div class="inv-pay-h">1- Bank transfer | <bdi>بنك الاتحاد</bdi></div>${lines(st.invoice_pay_bank)}</div>
-      <div><div class="inv-pay-h">2- Money transfer | <bdi>الحوالات المصرفية</bdi></div>${lines(st.invoice_pay_transfer)}</div></div>
-    ${st.invoice_footer ? `<div class="inv-foot">${esc(st.invoice_footer)}</div>` : ''}
+    <p class="muted no-print">لإرسال الفاتورة: اضغط "تنزيل PDF"، واختر من خانة الطابعة <b>حفظ بتنسيق PDF</b> ثم <b>حفظ</b>، وفعّل خيار <b>رسومات الخلفية</b> إن ظهر. بعدها أرفق الملف في محادثة الطالب على واتساب.</p>
+  <div class="iv" dir="ltr">
+    <header class="iv-head">
+      <div class="iv-shape"></div>
+      <div class="iv-brand">
+        <img class="iv-logo" src="img/logo.png?v=1" alt="OSIA">
+        <div><div class="iv-org">Open Skies International Academy</div>
+          <div class="iv-org-ar" dir="rtl">${esc(st.academy_name_ar || 'أكاديمية أوسيا')}</div>
+          <div class="iv-contact">${contact.map(c => `<span>${esc(c)}</span>`).join('')}<span>osia-edu.com</span></div></div>
+      </div>
+      <div class="iv-title"><div class="t">INVOICE</div><div class="ar" dir="rtl">فاتورة</div><div class="no">${esc(e.invoice_no)}</div></div>
+    </header>
+
+    <section class="iv-info">
+      <div class="iv-card">
+        <div class="h">BILLED TO <bdi>| الطالب</bdi></div>
+        <div class="name" dir="auto">${esc(l.full_name)}</div>
+        ${l.country || l.city ? `<div class="line" dir="auto">${esc([l.country, l.city].filter(Boolean).join(' - '))}</div>` : ''}
+        <div class="line"><bdi dir="ltr">${esc(l.phone)}</bdi></div>
+      </div>
+      <div class="iv-card">
+        <div class="h">INVOICE DETAILS <bdi>| تفاصيل الفاتورة</bdi></div>
+        <div class="kv"><span>Invoice No.</span><b>${esc(e.invoice_no)}</b></div>
+        <div class="kv"><span>Issue Date</span><b>${dmy(issue)}</b></div>
+        <div class="kv"><span>Due Date</span><b>${balance <= 0 ? '—' : dmy(due)}</b></div>
+        <div class="kv"><span>Status</span><b class="iv-badge ${status.cls}">${status.en}</b></div>
+      </div>
+    </section>
+
+    <table class="iv-table">
+      <thead><tr><th class="c">#</th><th class="l">Program / Description</th><th class="c">Qty</th><th class="r">Price</th><th class="r">Discount</th><th class="r">Amount</th></tr></thead>
+      <tbody><tr>
+        <td class="c">1</td>
+        <td class="l"><div class="pn">${esc(prog.name_en || prog.name_ar || '—')}</div>${prog.name_en ? `<div class="pa" dir="rtl">${esc(prog.name_ar)}</div>` : ''}
+          ${e.scholarship ? `<div class="ps" dir="auto">${esc(e.scholarship)}</div>` : ''}</td>
+        <td class="c">1</td>
+        <td class="r">${usd(list)}</td>
+        <td class="r">${discount > 0 ? `-${usd(discount)}<div class="pct">${discPct.toFixed(2).replace(/\.00$/, '')}%</div>` : '—'}</td>
+        <td class="r b">${usd(amount)}</td>
+      </tr></tbody>
+    </table>
+
+    <section class="iv-sum-row">
+      <div class="iv-left">
+        ${(inst || []).length > 1 ? `<div class="iv-mini"><div class="h">PAYMENT SCHEDULE <bdi>| جدول الدفعات</bdi></div>
+          ${inst.map((i, n) => `<div class="kv"><span>Installment ${n + 1} · ${dmy(i.due_date)}</span><b>${usd(i.amount)}</b></div>`).join('')}</div>` : ''}
+        ${(pays || []).length ? `<div class="iv-mini"><div class="h">PAYMENTS RECEIVED <bdi>| الدفعات المستلمة</bdi></div>
+          ${pays.map(p => `<div class="kv"><span>${esc(p.receipt_no)} · ${dmy(p.paid_at)}</span><b>${usd(p.amount)}</b></div>`).join('')}</div>` : ''}
+      </div>
+      <div class="iv-sum">
+        <div class="kv"><span>Subtotal</span><b>${usd(list)}</b></div>
+        ${discount > 0 ? `<div class="kv disc"><span>Discount</span><b>-${usd(discount)}</b></div>` : ''}
+        <div class="kv total"><span>Total</span><b>${usd(amount)}</b></div>
+        ${paid > 0 ? `<div class="kv"><span>Paid</span><b>-${usd(paid)}</b></div>` : ''}
+        <div class="kv due"><span>Balance Due</span><b>${usd(Math.max(balance, 0))}</b></div>
+      </div>
+    </section>
+
+    <section class="iv-pay">
+      <div class="iv-pay-title">PAYMENT METHODS <bdi>| طرق الدفع</bdi></div>
+      <div class="iv-pay-grid">
+        <div class="iv-pay-card"><div class="h"><span class="n">1</span> Bank Transfer <bdi>| حوالة بنكية</bdi></div>${payLines(st.invoice_pay_bank)}</div>
+        <div class="iv-pay-card"><div class="h"><span class="n">2</span> Money Transfer <bdi>| حوالة مالية</bdi></div>${payLines(st.invoice_pay_transfer)}</div>
+      </div>
+      <div class="iv-note" dir="rtl">يرجى ذكر رقم الفاتورة <b dir="ltr">${esc(e.invoice_no)}</b> عند التحويل، وإرسال صورة الإيصال على واتساب لتأكيد الدفع.</div>
+    </section>
+
+    <footer class="iv-foot">
+      <div class="thanks">Thank you for choosing OSIA <bdi>| شكرًا لاختياركم أوسيا</bdi></div>
+      ${st.invoice_footer && !/شكر/.test(st.invoice_footer) ? `<div class="small" dir="auto">${esc(st.invoice_footer)}</div>` : ''}
+      <div class="small">This invoice was generated electronically and is valid without a signature.</div>
+    </footer>
   </div>`;
   $('#print').onclick = () => {
-    const t = document.title; document.title = `${e.invoice_no} - ${l.full_name}`;
-    window.print(); setTimeout(() => { document.title = t; }, 1000);
+    const t = document.title; document.title = pdfName;
+    window.print(); setTimeout(() => { document.title = t; }, 1500);
   };
 }
 
@@ -1222,7 +1277,7 @@ async function viewSettings(main) {
   const { data, error } = await sb.from('settings').select('*').order('key');
   if (fail(error)) return;
   const names = {
-    academy_name: 'اسم الأكاديمية على الفاتورة', academy_contact: 'الهاتف والبريد في رأس الفاتورة (سطر لكل معلومة)', invoice_pay_bank: 'الفاتورة: بيانات الحوالة البنكية', invoice_pay_transfer: 'الفاتورة: بيانات الحوالات المالية (ويسترن يونيون وغيرها)', invoice_payment_info: 'طرق الدفع (قديم، غير مستخدم)', invoice_footer: 'سطر أسفل الفاتورة',
+    academy_name: 'اسم الأكاديمية على الفاتورة', academy_name_ar: 'اسم الأكاديمية بالعربية (رأس الفاتورة)', academy_contact: 'الهاتف والبريد في رأس الفاتورة (سطر لكل معلومة)', invoice_pay_bank: 'الفاتورة: بيانات الحوالة البنكية', invoice_pay_transfer: 'الفاتورة: بيانات الحوالات المالية (ويسترن يونيون وغيرها)', invoice_payment_info: 'طرق الدفع (قديم، غير مستخدم)', invoice_footer: 'سطر أسفل الفاتورة',
     wa_first_contact: 'رسالة واتساب: الترحيب', wa_follow_up: 'رسالة واتساب: المتابعة', wa_payment_reminder: 'رسالة واتساب: تذكير بالدفع', wa_cohort_start: 'رسالة واتساب: موعد بدء الدفعة'
   };
   main.innerHTML = `<div class="head"><h1>الإعدادات</h1></div>
