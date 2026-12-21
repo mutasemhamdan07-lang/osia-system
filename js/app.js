@@ -831,7 +831,7 @@ async function viewInvoices(main) {
     <div class="filters"><input id="q" placeholder="بحث برقم الفاتورة" value="${esc(q0)}"></div><div id="list"></div>`;
   const load = async () => {
     const qv = $('#q').value.trim(); sessionStorage.setItem('invQ', qv);
-    let q = sb.from('enrollments').select('id,invoice_no,created_at,program_id,agreed_price,status,seller_id,leads(full_name,country)').order('created_at', { ascending: false }).limit(500);
+    let q = sb.from('enrollments').select('id,invoice_no,created_at,program_id,agreed_price,status,seller_id,leads(full_name,country)').not('invoice_no', 'like', 'OLD-%').order('created_at', { ascending: false }).limit(500);
     if (qv) q = q.ilike('invoice_no', `%${qv.replace(/[%,()]/g, '')}%`);
     const { data, error } = await q;
     if (fail(error)) return;
@@ -1066,7 +1066,7 @@ async function viewAdAccounts(main) {
     const toTs = addDays(AF.to, 1);
     const [{ data: lg }, { data: ens }, { data: lds }] = await Promise.all([
       sb.from('ad_account_log').select('account_id,program_id,daily_spend').gte('log_date', AF.from).lte('log_date', AF.to),
-      sb.from('enrollments').select('program_id,agreed_price,status').gte('created_at', AF.from).lt('created_at', toTs),
+      sb.from('enrollments').select('program_id,agreed_price,status').not('invoice_no', 'like', 'OLD-%').gte('created_at', AF.from).lt('created_at', toTs),
       sb.from('leads').select('program_id').gte('created_at', AF.from).lt('created_at', toTs)
     ]);
     const P = {};
@@ -1578,7 +1578,7 @@ async function viewCertificates(main) {
   const F = S.certF || (S.certF = { body: '', tab: 'ready', q: '' });
   const [{ data: ens, error }, { data: bals }, { data: cs }] = await Promise.all([
     sb.from('enrollments').select('id,invoice_no,program_id,cohort_id,status,cert_body,attendance_ok,exam_passed,certificate_no,certificate_issued_at,agreed_price,leads(full_name,phone,country)')
-      .in('status', ['active', 'completed']).order('created_at', { ascending: false }).limit(3000),
+      .in('status', ['reserved', 'active', 'completed']).order('created_at', { ascending: false }).limit(3000),
     sb.from('enrollment_balances').select('enrollment_id,paid,balance'),
     sb.from('cohorts').select('id,title,start_date')
   ]);
@@ -1602,8 +1602,8 @@ async function viewCertificates(main) {
     const x = rows.filter(r => r.body === k);
     return { k, ready: x.filter(r => r.state === 'ready').length, pending: x.filter(r => r.state === 'pending').length, issued: x.filter(r => r.state === 'issued').length };
   });
-  main.innerHTML = `<div class="head"><h1>الشهادات</h1><button class="btn" id="csv">تصدير القائمة (Excel)</button></div>
-    <p class="muted">شروط الشهادة: <b>سداد كامل المبلغ + الحضور + اجتياز الامتحان</b>. جهة الشهادة تؤخذ من البرنامج، ويمكن تغييرها لكل طالب من صفحة تسجيله.</p>
+  main.innerHTML = `<div class="head"><h1>الشهادات</h1><div class="actions"><button class="btn primary" id="addCert">+ إضافة طالب</button><button class="btn" id="csv">تصدير القائمة (Excel)</button></div></div>
+    <p class="muted">شروط الشهادة: <b>سداد كامل المبلغ + الحضور + اجتياز الامتحان</b>. كل طالب له فاتورة في النظام يظهر هنا تلقائيًا. الطلاب القدامى (قبل النظام) أضفهم من زر «+ إضافة طالب».</p>
     ${table([
       { t: 'جهة الشهادة', f: x => `<a href="javascript:void 0" data-body="${x.k}"><b>${esc(L.cert[x.k])}</b></a>` },
       { t: 'جاهزون للإصدار', num: true, f: x => x.ready ? `<span class="badge b-ok">${x.ready}</span>` : '0' },
@@ -1649,9 +1649,50 @@ async function viewCertificates(main) {
       toast('تم تسجيل إصدار الشهادة'); route();
     });
   });
+  $('#addCert').onclick = () => certStudentForm(F.body);
   $('#csv').onclick = () => csvDownload(`OSIA-certificates-${F.tab}.csv`,
     ['الطالب', 'الهاتف', 'الدولة', 'البرنامج', 'الدفعة', 'جهة الشهادة', 'الدفع', 'الحضور', 'الامتحان', 'رقم الشهادة', 'تاريخ الإصدار', 'الفاتورة'],
     shown.map(r => [r.leads?.full_name, r.leads?.phone, r.leads?.country, progName(r.program_id), cname(r.cohort_id), L.cert[r.body], r.paid ? 'كامل' : 'متبقي ' + r.balance, r.attendance_ok ? 'نعم' : 'لا', r.exam_passed ? 'نعم' : 'لا', r.certificate_no, r.certificate_issued_at, r.invoice_no]));
+}
+
+/* إضافة طالب إلى قائمة الشهادات مباشرة (للطلاب القدامى أو من سُجّل خارج النظام).
+   لا يأخذ رقم فاتورة من التسلسل: يُعطى رقمًا خاصًا يبدأ بـ OLD- */
+function certStudentForm(body) {
+  const form = modal('إضافة طالب إلى الشهادات', `
+    <label>اسم الطالب (كما سيُكتب على الشهادة) *<input name="full_name" required></label>
+    <label>الهاتف / واتساب *<input name="phone" required dir="ltr" placeholder="+962 7..."></label>
+    <label>الدولة<input name="country"></label>
+    <label>الاسم بالإنجليزية (للشهادة)<input name="name_en" dir="ltr"></label>
+    <label class="full">البرنامج *<select name="program_id" required>${programOpts(null)}</select></label>
+    <label class="full">الشهادة المطلوبة<select name="cert_body"><option value="">حسب البرنامج</option>${opts(L.cert, body || null)}</select></label>
+    <label class="chk"><input type="checkbox" name="paid_full" checked> دفع كامل المبلغ</label>
+    <label id="remWrap">المبلغ المتبقي عليه ($)<input type="number" step="0.01" min="0" name="remaining"></label>
+    <label class="chk"><input type="checkbox" name="attendance_ok"> أكمل الحضور</label>
+    <label class="chk"><input type="checkbox" name="exam_passed"> اجتاز الامتحان</label>
+    <label class="full">ملاحظات<textarea name="notes"></textarea></label>`,
+  async f => {
+    const digits = String(f.phone).replace(/\D/g, '');
+    const { data: found } = await sb.from('leads').select('id').ilike('phone', `%${digits.slice(-9)}%`).limit(1);
+    let leadId = found && found[0] && found[0].id;
+    if (!leadId) {
+      const { data, error } = await sb.from('leads').insert({ full_name: f.full_name, phone: f.phone, country: f.country, program_id: f.program_id, status: 'enrolled', source: 'other', owner_id: S.me.id, notes: f.name_en ? 'الاسم بالإنجليزية: ' + f.name_en : null }).select('id').single();
+      if (fail(error)) return false;
+      leadId = data.id;
+    }
+    const remaining = f.paid_full ? 0 : Number(f.remaining || 0);
+    const stamp = today().replace(/-/g, '') + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+    const { error } = await sb.from('enrollments').insert({
+      invoice_no: 'OLD-' + stamp, lead_id: leadId, program_id: f.program_id, seller_id: null,
+      list_price: remaining, agreed_price: remaining, status: 'active', cert_body: f.cert_body,
+      attendance_ok: f.attendance_ok, exam_passed: f.exam_passed,
+      notes: ['أُضيف من صفحة الشهادات', f.name_en ? 'الاسم بالإنجليزية: ' + f.name_en : '', f.notes || ''].filter(Boolean).join(' — ')
+    });
+    if (fail(error)) return false;
+    toast('تمت إضافة الطالب'); route();
+  }, 'إضافة');
+  const pf = $('input[name=paid_full]', form), rw = $('#remWrap', form);
+  const sync = () => { rw.style.display = pf.checked ? 'none' : ''; };
+  pf.addEventListener('change', sync); sync();
 }
 
 /* ---------------------------------------------------------------------
