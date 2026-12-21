@@ -183,6 +183,7 @@ function renderLogin(msg) {
 const NAV = [
   { h: '#/today', t: 'مهامي اليوم', i: '📋' },
   { h: '#/leads', t: 'العملاء والمتابعات', i: '👥' },
+  { h: '#/invoices', t: 'الفواتير', i: '🧾' },
   { h: '#/enrollments', t: 'التسجيلات والدفعات', i: '💳' },
   { h: '#/cohorts', t: 'الدفعات وقوائم الانتظار', i: '📅' },
   { h: '#/programs', t: 'البرامج', i: '📚' },
@@ -228,6 +229,7 @@ const ROUTES = [
   [/^#\/enrollments$/, viewEnrollments],
   [/^#\/enrollment\/([\w-]+)$/, viewEnrollment],
   [/^#\/invoice\/([\w-]+)$/, viewInvoice],
+  [/^#\/invoices$/, viewInvoices],
   [/^#\/cohorts$/, viewCohorts],
   [/^#\/cohort\/([\w-]+)$/, viewCohort],
   [/^#\/programs$/, viewPrograms],
@@ -300,6 +302,7 @@ async function viewToday(main) {
 
   main.innerHTML = `<div class="head"><h1>مهامي اليوم — ${esc(t)}</h1>
     <div class="actions"><select id="scope"><option value="mine">مهامي أنا</option><option value="all">كل الفريق</option></select>
+    <button class="btn" id="newInv2">+ فاتورة جديدة</button>
     <a class="btn primary" href="#/leads?new=1" id="addLead">+ عميل جديد</a></div></div>
     <div class="grid k4">
       <div class="kpi orange"><div class="n">${follow.length - late.length}</div><div class="l">متابعات مستحقة اليوم</div></div>
@@ -348,6 +351,7 @@ async function viewToday(main) {
   $('#scope').value = scope;
   $('#scope').onchange = e => { sessionStorage.setItem('todayScope', e.target.value); route(); };
   $('#addLead').onclick = e => { e.preventDefault(); leadForm(); };
+  $('#newInv2').onclick = newInvoiceForm;
   $$('[data-verify]', main).forEach(b => b.onclick = async () => {
     const { error } = await sb.from('payments').update({ verified: true }).eq('id', b.dataset.verify);
     if (!fail(error)) { toast('تم تأكيد الدفعة'); route(); }
@@ -766,6 +770,106 @@ async function viewEnrollment(main, id) {
   };
 }
 
+/* فاتورة جديدة مباشرة من بيانات الطالب (تنشئ العميل والتسجيل والأقساط معًا) */
+function newInvoiceForm() {
+  const form = modal('فاتورة جديدة', `
+    <label>اسم الطالب *<input name="full_name" required></label>
+    <label>الهاتف / واتساب *<input name="phone" required dir="ltr" placeholder="+962 7..."></label>
+    <label>الدولة<input name="country"></label>
+    <label>المصدر<select name="source">${opts(L.source, 'facebook')}</select></label>
+    <label class="full">البرنامج *<select name="program_id" required>${programOpts(null)}</select></label>
+    <label>السعر الأصلي ($)<input type="number" step="0.01" min="0" name="list_price"></label>
+    <label>نسبة الخصم %<input type="number" step="0.001" min="0" max="100" name="disc"></label>
+    <label>المبلغ المطلوب ($) *<input type="number" step="0.01" min="0" name="agreed_price" required></label>
+    <label>نوع الخصم / المنحة<input name="scholarship" placeholder="اختياري"></label>
+    <label>عدد الدفعات<select name="parts"><option value="1">دفعة واحدة</option><option value="2">دفعتان</option></select></label>
+    <label>تاريخ الاستحقاق (الدفعة الأولى)<input type="date" name="due1" value="${esc(addDays(today(), 30))}"></label>
+    <label class="p2">مبلغ الدفعة الأولى ($)<input type="number" step="0.01" min="0" name="amount1" placeholder="تلقائي: النصف"></label>
+    <label class="p2">تاريخ الدفعة الثانية<input type="date" name="due2" value="${esc(addDays(today(), 60))}"></label>
+    <p class="muted full">رقم الفاتورة يصدر تلقائيًا بالتسلسل بعد آخر فاتورة، ولا يمكن تكراره أو تعديله.</p>`,
+  async f => {
+    const price = Number(f.agreed_price);
+    if (!(price > 0)) { toast('أدخل المبلغ المطلوب', true); return false; }
+    let leadId;
+    const { data: found } = await sb.from('leads').select('id,full_name,country').eq('phone', f.phone).limit(1);
+    if (found && found.length) {
+      if (!confirm(`هذا الرقم مسجّل باسم "${found[0].full_name}". هل تريد إصدار الفاتورة على نفس الطالب؟`)) return false;
+      leadId = found[0].id;
+      await sb.from('leads').update({ status: 'reserved', program_id: f.program_id, country: found[0].country || f.country, updated_at: new Date().toISOString() }).eq('id', leadId);
+    } else {
+      const { data: nl, error: le } = await sb.from('leads').insert({ full_name: f.full_name, phone: f.phone, country: f.country, source: f.source, program_id: f.program_id, status: 'reserved' }).select('id').single();
+      if (fail(le)) return false;
+      leadId = nl.id;
+    }
+    const { data: en, error } = await sb.from('enrollments').insert({
+      lead_id: leadId, program_id: f.program_id, seller_id: S.me.id,
+      list_price: Number(f.list_price || price), agreed_price: price, scholarship: f.scholarship
+    }).select('id,invoice_no').single();
+    if (fail(error)) return false;
+    let inst;
+    if (f.parts === '2') {
+      const a1 = f.amount1 ? Number(f.amount1) : Math.round(price / 2 * 100) / 100;
+      inst = [{ enrollment_id: en.id, due_date: f.due1 || today(), amount: a1 }, { enrollment_id: en.id, due_date: f.due2 || addDays(today(), 60), amount: Math.round((price - a1) * 100) / 100 }].filter(i => i.amount > 0);
+    } else inst = [{ enrollment_id: en.id, due_date: f.due1 || today(), amount: price }];
+    fail((await sb.from('installments').insert(inst)).error);
+    toast('تم إصدار الفاتورة ' + en.invoice_no);
+    location.hash = '#/invoice/' + en.id;
+  }, 'إصدار الفاتورة');
+  const ps = $('select[name=program_id]', form), lp = $('input[name=list_price]', form), dc = $('input[name=disc]', form), ap = $('input[name=agreed_price]', form), parts = $('select[name=parts]', form);
+  const r2 = n => Math.round(n * 100) / 100;
+  ps.onchange = () => { const pp = S.programs.find(x => x.id === ps.value); if (pp && pp.list_price_usd) { lp.value = pp.list_price_usd; if (dc.value) ap.value = r2(lp.value * (1 - dc.value / 100)); } };
+  dc.oninput = () => { if (lp.value && dc.value !== '') ap.value = r2(lp.value * (1 - dc.value / 100)); };
+  ap.oninput = () => { if (lp.value && ap.value) dc.value = Math.round((1 - ap.value / lp.value) * 100000) / 1000; };
+  lp.oninput = () => { if (dc.value !== '') ap.value = r2(lp.value * (1 - dc.value / 100)); };
+  const tog = () => $$('.p2', form).forEach(x => { x.style.display = parts.value === '2' ? '' : 'none'; });
+  parts.onchange = tog; tog();
+}
+
+async function viewInvoices(main) {
+  const q0 = sessionStorage.getItem('invQ') || '';
+  main.innerHTML = `<div class="head"><h1>الفواتير</h1><button class="btn primary" id="newInv">+ فاتورة جديدة</button></div>
+    <div class="filters"><input id="q" placeholder="بحث برقم الفاتورة" value="${esc(q0)}"></div><div id="list"></div>`;
+  const load = async () => {
+    const qv = $('#q').value.trim(); sessionStorage.setItem('invQ', qv);
+    let q = sb.from('enrollments').select('id,invoice_no,created_at,program_id,agreed_price,status,seller_id,leads(full_name,country)').order('created_at', { ascending: false }).limit(500);
+    if (qv) q = q.ilike('invoice_no', `%${qv.replace(/[%,()]/g, '')}%`);
+    const { data, error } = await q;
+    if (fail(error)) return;
+    const ids = data.map(r => r.id), bm = {};
+    for (let i = 0; i < ids.length; i += 200) {
+      const { data: bs } = await sb.from('enrollment_balances').select('enrollment_id,paid,balance').in('enrollment_id', ids.slice(i, i + 200));
+      (bs || []).forEach(b => { bm[b.enrollment_id] = b; });
+    }
+    $('#list').innerHTML = table([
+      { t: 'رقم الفاتورة', f: r => `<a href="#/invoice/${r.id}"><b>${esc(r.invoice_no)}</b></a>` },
+      { t: 'التاريخ', f: r => esc(fdate(r.created_at)) },
+      { t: 'الطالب', f: r => esc(r.leads?.full_name) },
+      { t: 'الدولة', f: r => esc(r.leads?.country) },
+      { t: 'البرنامج', f: r => esc(progName(r.program_id)) },
+      { t: 'المبلغ', num: true, f: r => money(r.agreed_price) },
+      { t: 'المدفوع', num: true, f: r => money((bm[r.id] || {}).paid) },
+      { t: 'المتبقي', num: true, f: r => Number((bm[r.id] || {}).balance) > 0 ? `<span class="badge b-bad">${money(bm[r.id].balance)}</span>` : '<span class="badge b-ok">مدفوعة</span>' },
+      { t: 'البائع', f: r => esc(staffName(r.seller_id)) }
+    ], data, r => '#/invoice/' + r.id);
+    bindRowLinks($('#list'));
+  };
+  let t; $('#q').addEventListener('input', () => { clearTimeout(t); t = setTimeout(load, 350); });
+  $('#newInv').onclick = newInvoiceForm;
+  await load();
+}
+
+/* تنزيل PDF مباشر (تُحمَّل المكتبة عند الحاجة فقط) */
+function loadScript(src) {
+  return new Promise((res, rej) => { if ([...document.scripts].some(s => s.src === src)) return res(); const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
+}
+async function downloadPdf(el, filename) {
+  try {
+    await loadScript('https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.2/dist/html2pdf.bundle.min.js');
+    await window.html2pdf().set({ margin: [6, 6, 6, 6], filename, image: { type: 'jpeg', quality: 0.96 },
+      html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' }, jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' } }).from(el).save();
+  } catch (e) { console.error(e); toast('تعذر التنزيل المباشر، سيتم فتح نافذة الطباعة لحفظها PDF', true); window.print(); }
+}
+
 async function viewInvoice(main, id) {
   const [{ data: e, error }, { data: bal }, { data: pays }, { data: inst }] = await Promise.all([
     sb.from('enrollments').select('*, leads(full_name,phone,country,city)').eq('id', id).single(),
@@ -787,10 +891,11 @@ async function viewInvoice(main, id) {
   const desc = prog.name_en ? `${esc(prog.name_en)}<div class="ar">${esc(prog.name_ar)}</div>` : esc(prog.name_ar || '—');
   const waText = `مرحبًا ${l.full_name} 🌷\nفاتورة أكاديمية أوسيا رقم ${e.invoice_no}\nالبرنامج: ${prog.name_ar || ''}\nالمبلغ: ${usd(amount)}${Number(b.paid) > 0 ? `\nالمدفوع: ${usd(b.paid)}\nالمتبقي: ${usd(b.balance)}` : ''}\nتاريخ الاستحقاق: ${dmy(due)}\n\nطرق الدفع:\n${st.invoice_pay_bank || ''}\n\n${st.invoice_pay_transfer || ''}`;
   main.innerHTML = `<div class="actions no-print" style="margin-bottom:12px">
-      <button class="btn primary" id="print">تحميل PDF / طباعة</button>
+      <button class="btn primary" id="pdf">⬇ تنزيل PDF</button>
+      <button class="btn" id="print">طباعة</button>
       ${waBtn(l.phone, waText, 'إرسال تفاصيل الفاتورة واتساب')}
       <a class="btn" href="#/enrollment/${e.id}">رجوع</a></div>
-    <p class="muted no-print">لإرسال الفاتورة كملف: اضغط "تحميل PDF"، واختر "حفظ بتنسيق PDF"، ثم أرسل الملف للطالب على واتساب.</p>
+    <p class="muted no-print">لإرسال الفاتورة: اضغط "تنزيل PDF"، ثم افتح محادثة الطالب على واتساب وأرفق الملف.</p>
   <div class="inv" dir="ltr">
     <div class="inv-banner">
       <div class="inv-brand"><div class="inv-logo"><img src="img/logo.png?v=1" alt="OSIA"></div>
@@ -817,6 +922,7 @@ async function viewInvoice(main, id) {
       <div><div class="inv-pay-h">2- الحوالات المصرفية | Money transfer</div>${lines(st.invoice_pay_transfer)}</div></div>
     ${st.invoice_footer ? `<div class="inv-foot">${esc(st.invoice_footer)}</div>` : ''}
   </div>`;
+  $('#pdf').onclick = async ev => { ev.target.disabled = true; await downloadPdf($('.inv', main), `${e.invoice_no} - ${l.full_name}.pdf`); ev.target.disabled = false; };
   $('#print').onclick = () => {
     const t = document.title; document.title = `${e.invoice_no} - ${l.full_name}`;
     window.print(); setTimeout(() => { document.title = t; }, 1000);
