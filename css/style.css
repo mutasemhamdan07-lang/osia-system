@@ -259,3 +259,6 @@ input:focus,select:focus,textarea:focus{outline:2px solid #b8d3f2;border-color:v
 .iv a.rcl{color:inherit;text-decoration:none}
 .tabs{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
 @media (max-width:700px){.rc-amount{grid-template-columns:1fr}}
+/* منع التفاف العناوين القصيرة داخل الفاتورة والسند */
+.iv .kv span,.iv .kv b,.iv .h>span,.iv-contact span,.rc-amount .lbl span,.iv-sum .kv span,.iv-title .t,.iv-org{white-space:nowrap}
+.iv .kv{align-items:baseline}

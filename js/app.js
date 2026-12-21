@@ -979,6 +979,21 @@ const loadScript = src => new Promise((ok, no) => {
   if (document.querySelector(`script[src="${src}"]`)) return ok();
   const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = no; document.head.appendChild(s);
 });
+// خط Cairo مضمَّن داخل الصورة (وإلا يُرسم بخط بديل أعرض فتتراكب الكلمات)
+let fontCssP = null;
+function embeddedFontCss() {
+  return fontCssP ||= (async () => {
+    const link = [...document.querySelectorAll('link[rel=stylesheet]')].find(l => /fonts\.googleapis\.com/.test(l.href));
+    if (!link) return '';
+    let css = await fetch(link.href).then(r => r.text());
+    const urls = [...new Set([...css.matchAll(/url\((https:[^)]+)\)/g)].map(m => m[1]))];
+    const toData = u => fetch(u).then(r => r.blob()).then(b => new Promise(ok => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(b); }));
+    const datas = await Promise.all(urls.map(toData));
+    urls.forEach((u, i) => { css = css.split(u).join(datas[i]); });
+    return css;
+  })().catch(err => { console.error(err); fontCssP = null; return ''; });
+}
+
 async function makeInvoicePdf(node) {
   await Promise.all([
     loadScript('https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js'),
@@ -986,7 +1001,8 @@ async function makeInvoicePdf(node) {
   ]);
   if (document.fonts && document.fonts.ready) await document.fonts.ready;
   const W = 794, H = node.scrollHeight;
-  const opts = { pixelRatio: 2, width: W, backgroundColor: '#ffffff', cacheBust: true,
+  const fontEmbedCSS = await embeddedFontCss();
+  const opts = { pixelRatio: 2, width: W, backgroundColor: '#ffffff', cacheBust: true, ...(fontEmbedCSS ? { fontEmbedCSS } : {}),
     style: { width: W + 'px', maxWidth: W + 'px', margin: '0', boxShadow: 'none' } };
   await window.htmlToImage.toPng(node, opts); // تسخين أول (تحميل الخطوط والصور)
   const img = await window.htmlToImage.toPng(node, opts);
