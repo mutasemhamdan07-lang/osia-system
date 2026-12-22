@@ -288,3 +288,7 @@ input:focus,select:focus,textarea:focus{outline:2px solid #b8d3f2;border-color:v
 .pc .idle{font-size:11.5px;color:#b85c00;margin-top:3px}
 .pc .mv{width:100%;margin-top:6px;font-size:12px;padding:2px 4px;border:1px solid var(--line);border-radius:6px}
 .red{color:var(--red)}.orange{color:var(--orange)}
+/* شريط اكتمال الصندوق */
+.bar{height:8px;background:#e8edf3;border-radius:6px;overflow:hidden;min-width:120px;margin-bottom:2px}
+.bar span{display:block;height:100%;background:#f0a83a}
+.bar span.full{background:#3fbf7f}

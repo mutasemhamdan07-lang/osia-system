@@ -193,6 +193,7 @@ const NAV = [
   { sec: 'الإدارة', admin: true },
   { h: '#/invoices', t: 'الفواتير', i: '🧾', admin: true },
   { h: '#/admin/transfers', t: 'الحوالات الواردة', i: '🏦', admin: true },
+  { h: '#/admin/funds', t: 'الصناديق والرواتب', i: '💰', admin: true },
   { h: '#/admin/daily', t: 'تقارير المبيعات اليومية', i: '🗂️', admin: true },
   { h: '#/admin/ads', t: 'الحسابات الإعلانية', i: '📣', admin: true },
   { h: '#/admin/reports', t: 'التقارير والأرباح', i: '📊', admin: true },
@@ -246,6 +247,7 @@ const ROUTES = [
   [/^#\/admin\/expenses$/, viewExpenses, true],
   [/^#\/admin\/ads$/, viewAdAccounts, true],
   [/^#\/admin\/transfers$/, viewTransfers, true],
+  [/^#\/admin\/funds$/, viewFunds, true],
   [/^#\/admin\/daily$/, viewAdminDaily, true],
   [/^#\/daily$/, viewMyDaily],
   [/^#\/pipeline$/, viewPipeline],
@@ -1945,7 +1947,7 @@ async function createPaymentFromTransfer(t, enrollmentId, amount) {
 
 function transferForm(t, accs, invs) {
   const isNew = !t.id;
-  const c0 = t.currency || (accs.find(a => a.id === t.account_id) || accs[0] || {}).currency || 'USD';
+  const c0 = t.currency || 'USD';
   const form = modal(isNew ? 'تسجيل حوالة واردة' : 'تعديل الحوالة ' + t.ref_no, `
     <label>الحساب الذي وصلت إليه *<select name="account_id" required>${accs.filter(a => a.active || a.id === t.account_id).map(a => `<option value="${a.id}" data-cur="${a.currency}" ${a.id === t.account_id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
     <label>تاريخ الوصول<input type="date" name="received_at" value="${esc(t.received_at || today())}"></label>
@@ -1980,6 +1982,7 @@ function transferForm(t, accs, invs) {
       if (pid) { toast(`سُجّلت الحوالة ${saved.ref_no} ورُبطت بالطالب`); location.hash = '#/receipt/' + pid; return; }
     }
     toast(isNew ? `سُجّلت الحوالة ${saved.ref_no}` : 'تم الحفظ'); route();
+    if (isNew) setTimeout(() => showAllocation(saved).catch(() => {}), 600);
   }, isNew ? 'تسجيل الحوالة' : 'حفظ');
   const calc = () => {
     const a = Number(form.elements.amount.value || 0), r = Number(form.elements.rate_to_usd.value || 0), fee = Number(form.elements.fee_usd.value || 0);
@@ -1988,7 +1991,7 @@ function transferForm(t, accs, invs) {
     if (form.elements.link_amount && !form.elements.link_amount.dataset.touched) form.elements.link_amount.value = usd || '';
   };
   form.elements.currency.onchange = () => { form.elements.rate_to_usd.value = lastRate(form.elements.currency.value); calc(); };
-  form.elements.account_id.onchange = () => { const c = form.elements.account_id.selectedOptions[0]?.dataset.cur; if (c && isNew) { form.elements.currency.value = c; form.elements.rate_to_usd.value = lastRate(c); } calc(); };
+  form.elements.account_id.onchange = () => calc();
   ['amount', 'rate_to_usd', 'fee_usd'].forEach(n => form.elements[n].addEventListener('input', calc));
   if (form.elements.link_amount) form.elements.link_amount.addEventListener('input', () => { form.elements.link_amount.dataset.touched = 1; });
   if (isNew) {
@@ -2085,7 +2088,7 @@ async function viewTransfers(main) {
       { t: 'المبلغ', num: true, f: t => cur(t.amount, t.currency) + (t.currency !== 'USD' ? `<br><span class="muted">${money(t.amount_usd)}</span>` : '') },
       { t: 'العمولة', num: true, f: t => Number(t.fee_usd) ? money(t.fee_usd) : '—' },
       { t: 'الحالة', f: t => { const s = TR_STATE[trState(t)]; return `<span class="badge ${s[0]}">${s[1]}</span>` + (t.payments_count ? `<br><span class="muted">${t.payments_count} دفعة — ${money(t.matched_usd)}</span>` : ''); } },
-      { t: '', f: t => `${t.kind !== 'other' ? `<button class="btn sm green" data-m="${t.id}">ربط بطالب</button> ` : ''}<button class="btn sm" data-e="${t.id}">تعديل</button> <button class="btn sm danger" data-d="${t.id}">حذف</button>` }
+      { t: '', f: t => `<button class="btn sm primary" data-al="${t.id}">التوزيع</button> ${t.kind !== 'other' ? `<button class="btn sm green" data-m="${t.id}">ربط بطالب</button> ` : ''}<button class="btn sm" data-e="${t.id}">تعديل</button> <button class="btn sm danger" data-d="${t.id}">حذف</button>` }
     ], rows);
   } else {
     // الأرصدة التقديرية: الرصيد الافتتاحي + الحوالات الواردة منذ تاريخه (السحوبات والمصاريف تُضاف في المرحلة التالية)
@@ -2130,6 +2133,7 @@ async function viewTransfers(main) {
   let tm; if ($('#tQ')) $('#tQ').oninput = e => { clearTimeout(tm); tm = setTimeout(() => { F.q = e.target.value; route(); }, 400); };
   let invs = null; const getInvs = async () => (invs ||= await loadInvoicesForMatch());
   $('#addTr').onclick = async () => transferForm({ account_id: F.acc || null }, accs, await getInvs());
+  $$('[data-al]', main).forEach(b => b.onclick = () => showAllocation(trs.find(t => t.id === b.dataset.al)));
   $$('[data-m]', main).forEach(b => b.onclick = async () => matchTransfer(trs.find(t => t.id === b.dataset.m), await getInvs()));
   $$('[data-e]', main).forEach(b => b.onclick = async () => transferForm(trs.find(t => t.id === b.dataset.e), accs, await getInvs()));
   $$('[data-d]', main).forEach(b => b.onclick = async () => {
@@ -2141,6 +2145,187 @@ async function viewTransfers(main) {
   $('#csvTr').onclick = () => csvDownload(`OSIA-transfers-${F.from}-${F.to}.csv`,
     ['الرقم', 'التاريخ', 'الحساب', 'الطريقة', 'المحوّل', 'الدولة', 'المبلغ', 'العملة', 'سعر الصرف', 'بالدولار', 'العمولة', 'الصافي', 'المربوط بطلاب', 'الحالة', 'المرجع', 'ملاحظات'],
     rows.map(t => [t.ref_no, t.received_at, accName(t.account_id), L.method[t.method], t.sender_name, t.sender_country, t.amount, t.currency, t.rate_to_usd, t.amount_usd, t.fee_usd, t.net_usd, t.matched_usd, TR_STATE[trState(t)][1], t.reference, t.notes]));
+}
+
+
+/* ---------------------------------------------------------------------
+   المحاسبة (2): الصناديق — كل حوالة تُقسم تلقائيًا (في قاعدة البيانات)
+   وهنا: كم اكتمل من كل صندوق هذا الشهر، كم يُسحب بالدينار، الصرف، والأرصدة
+   --------------------------------------------------------------------- */
+const FUND_KIND = { per_student: 'مبلغ ثابت لكل طالب دبلوم', percent: 'نسبة من كل حوالة', monthly: 'مبلغ شهري حتى يكتمل', overflow: 'نسبة من الفائض' };
+const FUND_CAT = { cert: 'other', trainers: 'trainer', ads: 'ads', subs: 'tools', reserve: 'other', profit: 'other' };
+const jodRate = () => Number(S.settings.usd_to_jod) || 0.709;
+const jod = usd => Math.round(Number(usd || 0) * jodRate() * 100) / 100;
+const jodTxt = usd => jod(usd).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' د.أ';
+const fundRule = f => f.kind === 'percent' ? `${Number(f.value)}% من كل حوالة` : f.kind === 'overflow' ? `${Number(f.value)} جزء من الفائض`
+  : `${Number(f.value)} ${f.currency === 'JOD' ? 'دينار' : '$'}${f.kind === 'monthly' ? ' شهريًا' : ' لكل طالب'}`;
+const fundTargetUsd = f => f.kind === 'monthly' ? (f.currency === 'JOD' ? Number(f.value) / jodRate() : Number(f.value)) : null;
+
+async function showAllocation(t) {
+  const [{ data: al }, { data: funds }] = await Promise.all([
+    sb.from('fund_allocations').select('*').eq('transfer_id', t.id),
+    sb.from('funds').select('*').order('priority')
+  ]);
+  const fn = Object.fromEntries((funds || []).map(f => [f.key, f]));
+  const rows = (funds || []).map(f => ({ f, amt: (al || []).filter(a => a.fund_key === f.key).reduce((s, a) => s + Number(a.amount_usd), 0) })).filter(x => x.amt > 0);
+  const wd = rows.filter(x => x.f.action === 'withdraw').reduce((s, x) => s + x.amt, 0);
+  const kp = rows.filter(x => x.f.action !== 'withdraw').reduce((s, x) => s + x.amt, 0);
+  const form = modal(`توزيع الحوالة ${t.ref_no} — ${money(t.net_usd ?? t.amount_usd)}`, `<div class="full">
+    <div class="grid c2" style="margin-bottom:10px">
+      <div class="kpi green"><div class="n">${jodTxt(wd)}</div><div class="l">اسحبه نقدًا بالدينار (${money(wd)})</div></div>
+      <div class="kpi"><div class="n">${money(kp)}</div><div class="l">أبقِه في الحساب</div></div></div>
+    ${rows.length ? table([
+      { t: 'الصندوق', f: x => `<b>${esc(x.f.name)}</b>` },
+      { t: 'بالدولار', num: true, f: x => money(x.amt) },
+      { t: 'بالدينار', num: true, f: x => jodTxt(x.amt) },
+      { t: 'الإجراء', f: x => x.f.action === 'withdraw' ? '<span class="badge b-ok">يُسحب</span>' : '<span class="badge b-contacted">يبقى</span>' }
+    ], rows) : '<p class="muted">لم تُقسم هذه الحوالة بعد. اضغط «إعادة الحساب» في صفحة الصناديق.</p>'}
+    <p class="muted">التقسيم يتم بالترتيب: رسوم الشهادات لطلاب الدبلوم، ثم نسبة المدربين، ثم الصناديق الشهرية حتى يكتمل كل منها، ثم الفائض للاحتياطي والأرباح.</p></div>`, () => true, 'تم');
+  $('[data-close]', form).remove();
+}
+
+function fundSpendForm(funds, accs, fundKey) {
+  const fm = modal('صرف من صندوق', `
+    <label class="full">الصندوق *<select name="fund_key" required>${funds.map(f => `<option value="${f.key}" ${f.key === fundKey ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></label>
+    <label>المبلغ *<input type="number" step="0.01" min="0.01" name="amount_original" required></label>
+    <label>العملة<select name="currency"><option value="JOD">دينار</option><option value="USD">دولار</option></select></label>
+    <label>التاريخ<input type="date" name="spent_at" value="${esc(today())}"></label>
+    <label>من حساب<select name="account_id"><option value="">—</option>${accs.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>
+    <label class="full">البيان *<input name="notes" required placeholder="مثال: راتب سالي لشهر 12 / أجر المدرب أحمد لدورة ..."></label>
+    <p class="muted full" id="spUsd"></p>`,
+  async f => {
+    f.amount_original = Number(f.amount_original);
+    f.amount = f.currency === 'JOD' ? Math.round(f.amount_original / jodRate() * 100) / 100 : f.amount_original;
+    f.category = f.fund_key.startsWith('sal_') ? 'salary' : (FUND_CAT[f.fund_key] || 'other');
+    const { error } = await sb.from('expenses').insert(f);
+    if (fail(error)) return false;
+    toast('سُجّل الصرف'); route();
+  }, 'تسجيل الصرف');
+  const E = fm.elements;
+  const upd = () => { const a = Number(E.amount_original.value || 0); $('#spUsd', fm).textContent = E.currency.value === 'JOD' ? `= ${money(Math.round(a / jodRate() * 100) / 100)} بسعر ${jodRate()} دينار للدولار` : `= ${jodTxt(a)}`; };
+  E.amount_original.addEventListener('input', upd); E.currency.addEventListener('change', upd); upd();
+}
+
+async function viewFunds(main) {
+  const F = S.fundF || (S.fundF = { month: today().slice(0, 7), tab: 'month' });
+  const m0 = F.month + '-01', m1 = addDays(addDays(m0, 32).slice(0, 8) + '01', -1);
+  const [{ data: funds, error }, { data: allAl }, { data: exps }, { data: trs }, { data: accs }] = await Promise.all([
+    sb.from('funds').select('*').order('priority'),
+    sb.from('fund_allocations').select('fund_key,amount_usd,month,transfer_id'),
+    sb.from('expenses').select('id,fund_key,amount,amount_original,currency,spent_at,notes,account_id').not('fund_key', 'is', null).order('spent_at', { ascending: false }),
+    sb.from('transfer_status').select('*').gte('received_at', m0).lte('received_at', m1).order('received_at', { ascending: false }),
+    sb.from('money_accounts').select('id,name').eq('active', true).order('name')
+  ]);
+  if (error) { main.innerHTML = `<div class="warn">نظام الصناديق غير مفعّل بعد في قاعدة البيانات (ملف supabase/08_funds.sql).<br><small>${esc(error.message)}</small></div>`; return; }
+  const al = allAl || [], ex = exps || [];
+  const mAl = al.filter(a => String(a.month).slice(0, 7) === F.month);
+  const mEx = ex.filter(e => String(e.spent_at).slice(0, 7) === F.month);
+  const s = (arr, k) => arr.reduce((x, r) => x + Number(r[k] || 0), 0);
+  const stat = funds.map(f => {
+    const inM = s(mAl.filter(a => a.fund_key === f.key), 'amount_usd');
+    const outM = s(mEx.filter(e => e.fund_key === f.key), 'amount');
+    const bal = s(al.filter(a => a.fund_key === f.key), 'amount_usd') - s(ex.filter(e => e.fund_key === f.key), 'amount');
+    const target = fundTargetUsd(f);
+    return { f, inM, outM, bal, target, pct: target ? Math.min(100, Math.round(inM * 100 / target)) : null };
+  });
+  const totalIn = s(trs || [], 'net_usd');
+  const monthly = stat.filter(x => x.f.active && x.f.kind === 'monthly');
+  const short = monthly.reduce((a, x) => a + Math.max(0, x.target - x.inM), 0);
+  const salShort = monthly.filter(x => x.f.key.startsWith('sal_')).reduce((a, x) => a + Math.max(0, x.target - x.inM), 0);
+  const wdM = stat.filter(x => x.f.action === 'withdraw').reduce((a, x) => a + x.inM, 0);
+  const months = [...new Set([today().slice(0, 7), ...al.map(a => String(a.month).slice(0, 7))])].sort().reverse();
+
+  main.innerHTML = `<div class="head"><h1>الصناديق</h1><div class="actions"><button class="btn primary" id="spend">− صرف من صندوق</button><button class="btn" id="realloc">↻ إعادة الحساب</button></div></div>
+    <div class="tabs"><button class="btn ${F.tab === 'month' ? 'primary' : ''}" data-tab="month">📊 الشهر</button><button class="btn ${F.tab === 'spent' ? 'primary' : ''}" data-tab="spent">📤 المصروف من الصناديق</button><button class="btn ${F.tab === 'rules' ? 'primary' : ''}" data-tab="rules">⚙️ قواعد التقسيم</button></div>
+    <div class="filters"><label>الشهر <select id="fm">${months.map(x => `<option ${x === F.month ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+      <span class="muted">سعر الدولار: ${jodRate()} دينار</span></div>
+    <div class="grid k4" style="margin-bottom:12px">
+      <div class="kpi green"><div class="n">${money(totalIn)}</div><div class="l">الوارد هذا الشهر (${(trs || []).length} حوالة)</div></div>
+      <div class="kpi"><div class="n">${jodTxt(wdM)}</div><div class="l">المخصص للسحب بالدينار (رواتب وأرباح)</div></div>
+      <div class="kpi ${salShort > 0 ? 'red' : 'green'}"><div class="n">${salShort > 0 ? jodTxt(salShort) : '✓ مكتملة'}</div><div class="l">${salShort > 0 ? 'ينقص لاكتمال الرواتب' : 'رواتب هذا الشهر'}</div></div>
+      <div class="kpi ${short > 0 ? 'orange' : 'green'}"><div class="n">${short > 0 ? money(short) : '✓'}</div><div class="l">ينقص لاكتمال كل الصناديق الشهرية</div></div>
+    </div><div id="fBody"></div>`;
+  const body = $('#fBody');
+
+  if (F.tab === 'month') {
+    body.innerHTML = table([
+      { t: 'الصندوق', f: x => `<b>${esc(x.f.name)}</b>${x.f.active ? '' : ' <span class="badge b-bad">متوقف</span>'}<br><span class="muted">${esc(fundRule(x.f))}</span>` },
+      { t: 'دخل هذا الشهر', num: true, f: x => money(x.inM) + (x.f.currency === 'JOD' || x.f.action === 'withdraw' ? `<br><span class="muted">${jodTxt(x.inM)}</span>` : '') },
+      { t: 'الاكتمال', f: x => x.target ? `<div class="bar"><span style="width:${x.pct}%" class="${x.pct >= 100 ? 'full' : ''}"></span></div><span class="muted">${x.pct}% من ${money(Math.round(x.target))}${x.f.currency === 'JOD' ? ` (${Number(x.f.value)} د.أ)` : ''}</span>` : '—' },
+      { t: 'صُرف هذا الشهر', num: true, f: x => x.outM ? money(x.outM) : '—' },
+      { t: 'رصيد الصندوق', num: true, f: x => `<b class="${x.bal < 0 ? 'red' : ''}">${money(Math.round(x.bal * 100) / 100)}</b>` },
+      { t: 'الإجراء', f: x => x.f.action === 'withdraw' ? '<span class="badge b-ok">يُسحب بالدينار</span>' : '<span class="badge b-contacted">يبقى في الحساب</span>' },
+      { t: '', f: x => `<button class="btn sm" data-sp="${x.f.key}">صرف</button>` }
+    ], stat) + `<h2>توزيع حوالات الشهر</h2>` + table([
+      { t: 'الحوالة', f: t => `<b>${esc(t.ref_no)}</b><br><span class="muted">${esc(t.received_at)} — ${esc(t.sender_name || '')}</span>` },
+      { t: 'الصافي', num: true, f: t => money(t.net_usd) },
+      { t: 'يُسحب بالدينار', num: true, f: t => { const w = mAl.filter(a => a.transfer_id === t.id && (funds.find(f => f.key === a.fund_key) || {}).action === 'withdraw').reduce((x, a) => x + Number(a.amount_usd), 0); return `<b>${jodTxt(w)}</b>`; } },
+      { t: 'يبقى في الحساب', num: true, f: t => money(mAl.filter(a => a.transfer_id === t.id && (funds.find(f => f.key === a.fund_key) || {}).action !== 'withdraw').reduce((x, a) => x + Number(a.amount_usd), 0)) },
+      { t: '', f: t => `<button class="btn sm" data-al="${t.id}">التفاصيل</button>` }
+    ], trs || []);
+    $$('[data-sp]', main).forEach(b => b.onclick = () => fundSpendForm(funds, accs || [], b.dataset.sp));
+    $$('[data-al]', main).forEach(b => b.onclick = () => showAllocation((trs || []).find(t => t.id === b.dataset.al)));
+  } else if (F.tab === 'spent') {
+    const fname = k => (funds.find(f => f.key === k) || {}).name || k;
+    const aname = id => ((accs || []).find(a => a.id === id) || {}).name || '—';
+    body.innerHTML = `<p class="muted">كل ما صُرف من الصناديق في ${esc(F.month)}. الصرف يظهر أيضًا في صفحة المصاريف وفي تقرير الأرباح.</p>` + table([
+      { t: 'التاريخ', f: e => esc(e.spent_at) },
+      { t: 'الصندوق', f: e => esc(fname(e.fund_key)) },
+      { t: 'البيان', f: e => esc(e.notes || '') },
+      { t: 'المبلغ', num: true, f: e => (e.currency === 'JOD' && e.amount_original ? `${Number(e.amount_original)} د.أ<br><span class="muted">${money(e.amount)}</span>` : money(e.amount)) },
+      { t: 'من حساب', f: e => esc(aname(e.account_id)) },
+      { t: '', f: e => `<button class="btn sm danger" data-dx="${e.id}">حذف</button>` }
+    ], mEx);
+    $$('[data-dx]', main).forEach(b => b.onclick = async () => {
+      if (!confirm('حذف عملية الصرف هذه؟')) return;
+      const { error } = await sb.from('expenses').delete().eq('id', b.dataset.dx);
+      if (!fail(error)) route();
+    });
+  } else {
+    body.innerHTML = `<div class="ok-box">ترتيب التقسيم لكل حوالة: <b>1)</b> رسوم الشهادة لكل طالب دبلوم (مرة واحدة لكل تسجيل)، ثم <b>2)</b> النسب الثابتة (المدربون)، ثم <b>3)</b> الصناديق الشهرية بالترتيب حتى يكتمل مبلغ كل واحد منها في الشهر، ثم <b>4)</b> الفائض يُقسم بين الاحتياطي والأرباح. الرقم الأصغر في «الترتيب» يأخذ أولًا.</div>
+      <div class="card" style="margin:10px 0"><form class="f" id="rateF"><label>سعر الدولار بالدينار<input type="number" step="0.0001" name="usd_to_jod" value="${esc(jodRate())}"></label><div><button class="btn primary">حفظ السعر</button></div></form></div>
+      <div class="actions" style="margin-bottom:8px"><button class="btn primary" id="addFund">+ صندوق جديد</button></div>` + table([
+      { t: 'الترتيب', num: true, f: x => x.priority },
+      { t: 'الصندوق', f: x => `<b>${esc(x.name)}</b>${x.active ? '' : ' <span class="badge b-bad">متوقف</span>'}${x.notes ? `<br><span class="muted">${esc(x.notes)}</span>` : ''}` },
+      { t: 'القاعدة', f: x => esc(FUND_KIND[x.kind]) + '<br><b>' + esc(fundRule(x)) + '</b>' },
+      { t: 'الإجراء', f: x => x.action === 'withdraw' ? 'يُسحب' : 'يبقى' },
+      { t: '', f: x => `<button class="btn sm" data-ef="${x.key}">تعديل</button>` }
+    ], funds);
+    const fundForm = (x = {}) => modal(x.key ? 'تعديل ' + x.name : 'صندوق جديد', `
+      ${x.key ? '' : '<label>رمز قصير بالإنجليزية *<input name="key" required pattern="[a-z_]+" placeholder="commission"></label>'}
+      <label class="full">الاسم *<input name="name" required value="${esc(x.name || '')}"></label>
+      <label>نوع القاعدة<select name="kind">${opts(FUND_KIND, x.kind || 'monthly')}</select></label>
+      <label>القيمة (مبلغ أو نسبة)<input type="number" step="0.01" name="value" value="${esc(x.value ?? 0)}"></label>
+      <label>العملة (للمبالغ)<select name="currency"><option value="USD" ${x.currency !== 'JOD' ? 'selected' : ''}>دولار</option><option value="JOD" ${x.currency === 'JOD' ? 'selected' : ''}>دينار</option></select></label>
+      <label>الترتيب<input type="number" name="priority" value="${esc(x.priority ?? 100)}"></label>
+      <label>الإجراء<select name="action"><option value="keep" ${x.action !== 'withdraw' ? 'selected' : ''}>يبقى في الحساب</option><option value="withdraw" ${x.action === 'withdraw' ? 'selected' : ''}>يُسحب نقدًا</option></select></label>
+      <label class="chk"><input type="checkbox" name="active" ${x.active !== false ? 'checked' : ''}> فعّال</label>
+      <label class="full">ملاحظات<input name="notes" value="${esc(x.notes || '')}"></label>`,
+    async f => {
+      f.value = Number(f.value || 0); f.priority = Number(f.priority || 100);
+      const { error } = x.key ? await sb.from('funds').update(f).eq('key', x.key) : await sb.from('funds').insert(f);
+      if (fail(error)) return false;
+      await sb.rpc('reallocate_month', { p_month: m0 });
+      toast('تم الحفظ وأُعيد تقسيم حوالات الشهر'); route();
+    });
+    $('#addFund').onclick = () => fundForm();
+    $$('[data-ef]', main).forEach(b => b.onclick = () => fundForm(funds.find(f => f.key === b.dataset.ef)));
+    $('#rateF').addEventListener('submit', async e => {
+      e.preventDefault();
+      const v = formData(e.target).usd_to_jod;
+      const { error } = await sb.from('settings').upsert({ key: 'usd_to_jod', value: String(v) });
+      if (fail(error)) return;
+      await loadShared(); await sb.rpc('reallocate_month', { p_month: m0 });
+      toast('تم حفظ السعر'); route();
+    });
+  }
+  $('#fm').onchange = e => { F.month = e.target.value; route(); };
+  $$('[data-tab]', main).forEach(b => b.onclick = () => { F.tab = b.dataset.tab; route(); });
+  $('#spend').onclick = () => fundSpendForm(funds, accs || []);
+  $('#realloc').onclick = async () => {
+    const { error } = await sb.rpc('reallocate_month', { p_month: m0 });
+    if (!fail(error)) { toast('أُعيد تقسيم حوالات ' + F.month); route(); }
+  };
 }
 
 /* ---------------------------------------------------------------------
