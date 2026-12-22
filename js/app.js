@@ -193,7 +193,9 @@ const NAV = [
   { sec: 'الإدارة', admin: true },
   { h: '#/invoices', t: 'الفواتير', i: '🧾', admin: true },
   { h: '#/admin/transfers', t: 'الحوالات الواردة', i: '🏦', admin: true },
-  { h: '#/admin/funds', t: 'الصناديق والرواتب', i: '💰', admin: true },
+  { h: '#/admin/funds', t: 'الصناديق', i: '💰', admin: true },
+  { h: '#/admin/payroll', t: 'الرواتب والسلف', i: '👛', admin: true },
+  { h: '#/admin/trainers', t: 'مستحقات المدربين', i: '🧑‍🏫', admin: true },
   { h: '#/admin/daily', t: 'تقارير المبيعات اليومية', i: '🗂️', admin: true },
   { h: '#/admin/ads', t: 'الحسابات الإعلانية', i: '📣', admin: true },
   { h: '#/admin/reports', t: 'التقارير والأرباح', i: '📊', admin: true },
@@ -248,6 +250,8 @@ const ROUTES = [
   [/^#\/admin\/ads$/, viewAdAccounts, true],
   [/^#\/admin\/transfers$/, viewTransfers, true],
   [/^#\/admin\/funds$/, viewFunds, true],
+  [/^#\/admin\/payroll$/, viewPayroll, true],
+  [/^#\/admin\/trainers$/, viewTrainerDues, true],
   [/^#\/admin\/daily$/, viewAdminDaily, true],
   [/^#\/daily$/, viewMyDaily],
   [/^#\/pipeline$/, viewPipeline],
@@ -2077,10 +2081,12 @@ async function matchTransfer(t, invs) {
 
 async function viewTransfers(main) {
   const F = S.trF || (S.trF = { from: today().slice(0, 8) + '01', to: today(), acc: '', st: '', q: '', tab: 'tr' });
-  const [{ data: accs, error: e1 }, { data: trs, error: e2 }, { data: allTr }] = await Promise.all([
+  const [{ data: accs, error: e1 }, { data: trs, error: e2 }, { data: allTr }, { data: moves }, { data: accEx }] = await Promise.all([
     sb.from('money_accounts').select('*').order('created_at'),
     sb.from('transfer_status').select('*').gte('received_at', F.from).lte('received_at', F.to).order('received_at', { ascending: false }).order('created_at', { ascending: false }).limit(2000),
-    sb.from('transfers').select('account_id,amount,currency,amount_usd,received_at')
+    sb.from('transfers').select('account_id,amount,currency,amount_usd,received_at'),
+    sb.from('money_moves').select('*').order('moved_at', { ascending: false }),
+    sb.from('expenses').select('account_id,amount,amount_original,currency,spent_at').not('account_id', 'is', null)
   ]);
   if (e1 || e2) { main.innerHTML = `<div class="warn">نظام الحوالات غير مفعّل بعد في قاعدة البيانات (ملف supabase/07_accounting_transfers.sql).<br><small>${esc((e1 || e2).message)}</small></div>`; return; }
   const accName = id => (accs.find(a => a.id === id) || {}).name || '—';
@@ -2126,19 +2132,33 @@ async function viewTransfers(main) {
       { t: '', f: t => `<button class="btn sm primary" data-al="${t.id}">التوزيع</button> ${t.kind !== 'other' ? `<button class="btn sm green" data-m="${t.id}">ربط بطالب</button> ` : ''}<button class="btn sm" data-e="${t.id}">تعديل</button> <button class="btn sm danger" data-d="${t.id}">حذف</button>` }
     ], rows);
   } else {
-    // الأرصدة التقديرية: الرصيد الافتتاحي + الحوالات الواردة منذ تاريخه (السحوبات والمصاريف تُضاف في المرحلة التالية)
-    const bal = a => {
-      const x = (allTr || []).filter(t => t.account_id === a.id && (!Number(a.opening_balance) || t.received_at >= a.opening_date));
-      return Number(a.opening_balance) + x.reduce((s, t) => s + (t.currency === a.currency ? Number(t.amount) : Number(t.amount_usd) / (lastRate(a.currency) || 1)), 0);
-    };
-    body.innerHTML = `<p class="muted">الرصيد التقديري = الرصيد الافتتاحي + الحوالات الواردة منذ تاريخه (إذا كان الرصيد الافتتاحي صفرًا تُحسب كل الحوالات). السحوبات والمصاريف والرواتب ستُخصم منه في المرحلة التالية من نظام المحاسبة.</p>
-      <div class="actions" style="margin-bottom:8px"><button class="btn primary" id="addAcc">+ مركز تحويل أو حساب جديد</button></div>` + table([
+    const B = accountBalances(accs, allTr, moves, accEx);
+    const aN = id => (accs.find(a => a.id === id) || {}).name || '—';
+    const totalBal = accs.reduce((x, a) => x + B[a.id].bal, 0);
+    body.innerHTML = `<p class="muted">الرصيد الحقيقي = الرصيد الافتتاحي + الحوالات الواردة + ما حُوّل إليه − ما سُحب منه − المصاريف المدفوعة منه. كله بالدينار. إذا كان الرصيد الافتتاحي صفرًا تُحسب كل الحركات.</p>
+      <div class="grid k4" style="margin-bottom:10px"><div class="kpi green"><div class="n">${jodN(totalBal)}</div><div class="l">مجموع ما عندك في كل الحسابات</div></div></div>
+      <div class="actions" style="margin-bottom:8px"><button class="btn primary" id="addMove">⇄ سحب / تحويل بين الحسابات</button> <button class="btn" id="addAcc">+ مركز تحويل أو حساب جديد</button></div>` + table([
       { t: 'الحساب', f: a => `<b>${esc(a.name)}</b>${a.active ? '' : ' <span class="badge b-bad">متوقف</span>'}<br><span class="muted">${esc(ACC_KIND[a.kind])}${a.holder ? ' — باسم ' + esc(a.holder) : ''}</span>` },
-      { t: 'العملة', f: a => esc(a.currency) },
-      { t: 'الرصيد الافتتاحي', num: true, f: a => cur(a.opening_balance, a.currency) + `<br><span class="muted">${esc(a.opening_date)}</span>` },
-      { t: 'الرصيد التقديري الآن', num: true, f: a => `<b>${cur(Math.round(bal(a) * 100) / 100, a.currency)}</b>` },
+      { t: 'افتتاحي', num: true, f: a => B[a.id].open ? jodN(B[a.id].open) + `<br><span class="muted">${esc(a.opening_date)}</span>` : '—' },
+      { t: 'حوالات واردة', num: true, f: a => B[a.id].tin ? jodN(B[a.id].tin) : '—' },
+      { t: 'وارد من حسابات', num: true, f: a => B[a.id].mIn ? jodN(B[a.id].mIn) : '—' },
+      { t: 'مسحوب/محوّل منه', num: true, f: a => B[a.id].mOut ? jodN(B[a.id].mOut) : '—' },
+      { t: 'مصاريف دُفعت منه', num: true, f: a => B[a.id].ex ? jodN(B[a.id].ex) : '—' },
+      { t: 'الرصيد الآن', num: true, f: a => `<b class="${B[a.id].bal < 0 ? 'red' : ''}">${jodN(B[a.id].bal)}</b>` },
       { t: '', f: a => `<button class="btn sm" data-ea="${a.id}">تعديل</button>` }
-    ], accs);
+    ], accs.filter(a => a.active || B[a.id].bal)) + `<h2>آخر الحركات (سحب / تحويل)</h2>` + table([
+      { t: 'التاريخ', f: m => esc(m.moved_at) }, { t: 'من', f: m => esc(aN(m.from_account)) }, { t: 'إلى', f: m => esc(aN(m.to_account)) },
+      { t: 'المبلغ', num: true, f: m => `<b>${jodN(m.amount_jod)}</b>` + (Number(m.fee_jod) ? `<br><span class="muted">عمولة ${jodN(m.fee_jod)}</span>` : '') },
+      { t: 'ملاحظات', f: m => esc(m.notes || '') },
+      { t: '', f: m => `<button class="btn sm" data-em="${m.id}">تعديل</button> <button class="btn sm danger" data-dm="${m.id}">حذف</button>` }
+    ], (moves || []).slice(0, 100));
+    $('#addMove').onclick = () => moveForm(accs);
+    $$('[data-em]', main).forEach(b => b.onclick = () => moveForm(accs, moves.find(m => m.id === b.dataset.em)));
+    $$('[data-dm]', main).forEach(b => b.onclick = async () => {
+      if (!confirm('حذف هذه الحركة؟')) return;
+      const { error } = await sb.from('money_moves').delete().eq('id', b.dataset.dm);
+      if (!fail(error)) route();
+    });
     const accForm = (a = {}) => modal(a.id ? 'تعديل ' + a.name : 'حساب مالي جديد', `
       <label class="full">اسم الحساب *<input name="name" required value="${esc(a.name || '')}"></label>
       <label>النوع<select name="kind">${opts(ACC_KIND, a.kind || 'bank')}</select></label>
@@ -2362,6 +2382,290 @@ async function viewFunds(main) {
   };
 }
 
+
+/* ---------------------------------------------------------------------
+   المحاسبة (3): حركات النقد + الرواتب والسلف + مستحقات المدربين
+   كل المبالغ هنا بالدينار؛ المصروف يُسجّل في expenses (بالدولار داخليًا)
+   --------------------------------------------------------------------- */
+const monthStart = d => String(d || today()).slice(0, 7) + '-01';
+const monthLabel = m => String(m).slice(0, 7);
+const jSum = (arr, k) => arr.reduce((s, r) => s + Number(r[k] || 0), 0);
+const accOptsJ = (accs, sel, empty = '—') => `<option value="">${esc(empty)}</option>` + accs.filter(a => a.active !== false || a.id === sel).map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
+
+/* تسجيل مصروف من صندوق (بالدينار) — يرجع رقم المصروف */
+async function payFromFund({ fund_key, amount_jod, account_id, notes, category, cohort_id, program_id, spent_at }) {
+  const row = { fund_key, program_id: program_id || null, account_id: account_id || null, notes, category: category || 'other', cohort_id: cohort_id || null,
+    spent_at: spent_at || today(), amount_original: Number(amount_jod), currency: 'JOD',
+    amount: Math.round(Number(amount_jod) / jodRate() * 100) / 100 };
+  const { data, error } = await sb.from('expenses').insert(row).select('id').single();
+  if (fail(error)) return null;
+  return data.id;
+}
+async function unpayExpense(id) {
+  if (!id) return true;
+  const { error } = await sb.from('expenses').delete().eq('id', id);
+  return !fail(error);
+}
+
+/* --------- حركات النقد: سحب / إيداع / تحويل بين الحسابات --------- */
+function moveForm(accs, m = {}) {
+  const cash = accs.find(a => a.kind === 'cash');
+  modal(m.id ? 'تعديل الحركة' : 'سحب أو تحويل بين الحسابات', `
+    <p class="muted full">مثال: استلمت حوالة من العلاونة نقدًا ← من «العلاونة للصرافة» إلى «الصندوق النقدي». أو أودعت نقدًا في البنك ← من «الصندوق النقدي» إلى «بنك الاتحاد».</p>
+    <label>من حساب *<select name="from_account" required>${accOptsJ(accs, m.from_account, 'اختر')}</select></label>
+    <label>إلى حساب *<select name="to_account" required>${accOptsJ(accs, m.to_account || cash?.id, 'اختر')}</select></label>
+    <label>المبلغ (دينار) *<input type="number" step="any" min="0.01" name="amount_jod" required value="${esc(m.amount_jod || '')}"></label>
+    <label>عمولة السحب/التحويل (دينار)<input type="number" step="any" min="0" name="fee_jod" value="${esc(m.fee_jod || 0)}"></label>
+    <label>التاريخ<input type="date" name="moved_at" value="${esc(m.moved_at || today())}"></label>
+    <label class="full">ملاحظات<input name="notes" value="${esc(m.notes || '')}"></label>`,
+  async f => {
+    if (f.from_account === f.to_account) { toast('اختر حسابين مختلفين', true); return false; }
+    f.amount_jod = Number(f.amount_jod); f.fee_jod = Number(f.fee_jod || 0);
+    const { error } = m.id ? await sb.from('money_moves').update(f).eq('id', m.id) : await sb.from('money_moves').insert(f);
+    if (fail(error)) return false;
+    toast('سُجّلت الحركة'); route();
+  });
+}
+
+/* الرصيد الحقيقي لكل حساب بالدينار */
+function accountBalances(accs, allTr, moves, exps) {
+  const out = {};
+  for (const a of accs) {
+    const from = Number(a.opening_balance) ? a.opening_date : '0000-01-01';
+    const open = Number(a.opening_balance || 0) * (a.currency === 'JOD' ? 1 : jodPer(a.currency));
+    const tin = (allTr || []).filter(t => t.account_id === a.id && t.received_at >= from).reduce((s, t) => s + (t.currency === 'JOD' ? Number(t.amount) : jod(t.amount_usd)), 0);
+    const mv = (moves || []).filter(m => m.moved_at >= from);
+    const mIn = mv.filter(m => m.to_account === a.id).reduce((s, m) => s + Number(m.amount_jod), 0);
+    const mOut = mv.filter(m => m.from_account === a.id).reduce((s, m) => s + Number(m.amount_jod) + Number(m.fee_jod || 0), 0);
+    const ex = (exps || []).filter(e => e.account_id === a.id && e.spent_at >= from).reduce((s, e) => s + (e.currency === 'JOD' && e.amount_original ? Number(e.amount_original) : jod(e.amount)), 0);
+    out[a.id] = { open, tin, mIn, mOut, ex, bal: Math.round((open + tin + mIn - mOut - ex) * 100) / 100 };
+  }
+  return out;
+}
+
+/* --------- الرواتب --------- */
+async function viewPayroll(main) {
+  const F = S.payF || (S.payF = { month: monthStart(), tab: 'month' });
+  const [{ data: staff, error }, { data: rows }, { data: adv }, { data: accs }, { data: funds }] = await Promise.all([
+    sb.from('staff_pay').select('*').order('created_at'),
+    sb.from('payroll').select('*').eq('month', F.month),
+    sb.from('salary_advances').select('*').order('given_at', { ascending: false }),
+    sb.from('money_accounts').select('*').order('created_at'),
+    sb.from('funds').select('key,name,action').order('priority')
+  ]);
+  if (error) { main.innerHTML = `<div class="warn">صفحة الرواتب غير مفعّلة بعد في قاعدة البيانات (ملف supabase/11).<br><small>${esc(error.message)}</small></div>`; return; }
+  const sName = id => (staff.find(s => s.id === id) || {}).name || '—';
+  const aName = id => ((accs || []).find(a => a.id === id) || {}).name || '—';
+  const salFunds = (funds || []).filter(f => f.key.startsWith('sal_') || f.action === 'withdraw');
+  const mAdv = (adv || []).filter(a => a.deduct_month === F.month);
+  const months = [...new Set([monthStart(), monthStart(addDays(monthStart(), -1)), monthStart(addDays(monthStart(), 32)), F.month])].sort().reverse();
+  const pr = rows || [];
+  const total = jSum(pr, 'net_jod'), paid = jSum(pr.filter(r => r.paid), 'net_jod');
+
+  main.innerHTML = `<div class="head"><h1>الرواتب والسلف</h1><div class="actions">
+      <button class="btn primary" id="genP">↻ إنشاء/تحديث كشف ${monthLabel(F.month)}</button><button class="btn" id="addAdv">+ سلفة</button></div></div>
+    <div class="tabs"><button class="btn ${F.tab === 'month' ? 'primary' : ''}" data-tab="month">📄 كشف الشهر</button><button class="btn ${F.tab === 'adv' ? 'primary' : ''}" data-tab="adv">💵 السلف</button><button class="btn ${F.tab === 'staff' ? 'primary' : ''}" data-tab="staff">👤 الموظفون والرواتب الأساسية</button></div>
+    <div class="filters"><label>الشهر <select id="pm">${months.map(m => `<option value="${m}" ${m === F.month ? 'selected' : ''}>${monthLabel(m)}</option>`).join('')}</select></label></div>
+    <div class="grid k4" style="margin-bottom:12px">
+      <div class="kpi"><div class="n">${jodN(total)}</div><div class="l">صافي رواتب الشهر (${pr.length} موظف)</div></div>
+      <div class="kpi green"><div class="n">${jodN(paid)}</div><div class="l">تم دفعه</div></div>
+      <div class="kpi ${total - paid > 0 ? 'orange' : 'green'}"><div class="n">${jodN(total - paid)}</div><div class="l">باقي للدفع</div></div>
+      <div class="kpi"><div class="n">${jodN(jSum(mAdv, 'amount_jod'))}</div><div class="l">سلف تُخصم هذا الشهر</div></div></div>
+    <div id="pBody"></div>`;
+  const body = $('#pBody');
+
+  if (F.tab === 'month') {
+    body.innerHTML = pr.length ? table([
+      { t: 'الموظف', f: r => `<b>${esc(sName(r.staff_id))}</b>` },
+      { t: 'الأساسي', num: true, f: r => jodN(r.base_jod) },
+      { t: 'عمولة', num: true, f: r => Number(r.commission_jod) ? jodN(r.commission_jod) : '—' },
+      { t: 'مكافأة', num: true, f: r => Number(r.bonus_jod) ? jodN(r.bonus_jod) : '—' },
+      { t: 'خصم', num: true, f: r => Number(r.deduction_jod) ? jodN(r.deduction_jod) : '—' },
+      { t: 'سلف', num: true, f: r => Number(r.advance_jod) ? jodN(r.advance_jod) : '—' },
+      { t: 'الصافي', num: true, f: r => `<b>${jodN(r.net_jod)}</b>` },
+      { t: 'الحالة', f: r => r.paid ? `<span class="badge b-ok">مدفوع ${esc(r.paid_at || '')}</span><br><span class="muted">${esc(aName(r.account_id))}</span>` : '<span class="badge b-contacted">غير مدفوع</span>' },
+      { t: '', f: r => r.paid ? `<button class="btn sm" data-un="${r.id}">إلغاء الدفع</button>` : `<button class="btn sm green" data-pay="${r.id}">دفع</button> <button class="btn sm" data-ed="${r.id}">تعديل</button>` }
+    ], pr) : `<div class="empty">لا يوجد كشف لهذا الشهر بعد. اضغط «إنشاء كشف ${monthLabel(F.month)}».</div>`;
+    $$('[data-ed]', main).forEach(b => b.onclick = () => {
+      const r = pr.find(x => x.id === b.dataset.ed);
+      modal('تعديل راتب ' + sName(r.staff_id) + ' — ' + monthLabel(F.month), `
+        <label>الراتب الأساسي<input type="number" step="any" name="base_jod" value="${esc(r.base_jod)}"></label>
+        <label>العمولة<input type="number" step="any" name="commission_jod" value="${esc(r.commission_jod)}"></label>
+        <label>مكافأة<input type="number" step="any" name="bonus_jod" value="${esc(r.bonus_jod)}"></label>
+        <label>خصم (غياب...)<input type="number" step="any" name="deduction_jod" value="${esc(r.deduction_jod)}"></label>
+        <label>سلف تُخصم<input type="number" step="any" name="advance_jod" value="${esc(r.advance_jod)}"></label>
+        <label class="full">ملاحظات<input name="notes" value="${esc(r.notes || '')}"></label>`,
+      async f => {
+        ['base_jod', 'commission_jod', 'bonus_jod', 'deduction_jod', 'advance_jod'].forEach(k => f[k] = Number(f[k] || 0));
+        const { error } = await sb.from('payroll').update(f).eq('id', r.id);
+        if (fail(error)) return false; toast('تم الحفظ'); route();
+      });
+    });
+    $$('[data-pay]', main).forEach(b => b.onclick = () => {
+      const r = pr.find(x => x.id === b.dataset.pay), s = staff.find(x => x.id === r.staff_id) || {};
+      modal('دفع راتب ' + s.name, `
+        <p class="full">الصافي: <b>${jodN(r.net_jod)}</b> — يُخصم من صندوق «${esc(((funds || []).find(f => f.key === s.fund_key) || {}).name || s.fund_key)}»</p>
+        <label>تاريخ الدفع<input type="date" name="paid_at" value="${esc(today())}"></label>
+        <label>دُفع من حساب<select name="account_id">${accOptsJ(accs || [], ((accs || []).find(a => a.kind === 'cash') || {}).id)}</select></label>`,
+      async f => {
+        const eid = Number(r.net_jod) > 0 ? await payFromFund({ fund_key: s.fund_key, amount_jod: r.net_jod, account_id: f.account_id, category: 'salary', spent_at: f.paid_at, notes: `راتب ${s.name} لشهر ${monthLabel(F.month)}` }) : null;
+        if (Number(r.net_jod) > 0 && !eid) return false;
+        const { error } = await sb.from('payroll').update({ paid: true, paid_at: f.paid_at, account_id: f.account_id, expense_id: eid }).eq('id', r.id);
+        if (fail(error)) return false; toast('سُجّل الدفع'); route();
+      }, 'تأكيد الدفع');
+    });
+    $$('[data-un]', main).forEach(b => b.onclick = async () => {
+      const r = pr.find(x => x.id === b.dataset.un);
+      if (!confirm('إلغاء دفع هذا الراتب؟ سيُحذف المصروف المرتبط به.')) return;
+      if (!(await unpayExpense(r.expense_id))) return;
+      const { error } = await sb.from('payroll').update({ paid: false, paid_at: null, account_id: null, expense_id: null }).eq('id', r.id);
+      if (!fail(error)) route();
+    });
+  } else if (F.tab === 'adv') {
+    body.innerHTML = table([
+      { t: 'التاريخ', f: a => esc(a.given_at) }, { t: 'الموظف', f: a => `<b>${esc(sName(a.staff_id))}</b>` },
+      { t: 'المبلغ', num: true, f: a => jodN(a.amount_jod) }, { t: 'تُخصم من راتب', f: a => monthLabel(a.deduct_month) },
+      { t: 'من حساب', f: a => esc(aName(a.account_id)) }, { t: 'ملاحظات', f: a => esc(a.notes || '') },
+      { t: '', f: a => `<button class="btn sm danger" data-dadv="${a.id}">حذف</button>` }
+    ], adv || []);
+    $$('[data-dadv]', main).forEach(b => b.onclick = async () => {
+      const a = adv.find(x => x.id === b.dataset.dadv);
+      if (!confirm('حذف السلفة؟ سيُحذف المصروف المرتبط بها. إذا كانت محسوبة في كشف راتب فعدّل الكشف أيضًا.')) return;
+      if (!(await unpayExpense(a.expense_id))) return;
+      const { error } = await sb.from('salary_advances').delete().eq('id', a.id);
+      if (!fail(error)) route();
+    });
+  } else {
+    body.innerHTML = `<div class="actions" style="margin-bottom:8px"><button class="btn primary" id="addSt">+ موظف</button></div>` + table([
+      { t: 'الاسم', f: s => `<b>${esc(s.name)}</b>${s.active ? '' : ' <span class="badge b-bad">متوقف</span>'}${s.notes ? `<br><span class="muted">${esc(s.notes)}</span>` : ''}` },
+      { t: 'الراتب الأساسي', num: true, f: s => jodN(s.base_jod) },
+      { t: 'يُصرف من صندوق', f: s => esc(((funds || []).find(f => f.key === s.fund_key) || {}).name || s.fund_key) },
+      { t: '', f: s => `<button class="btn sm" data-est="${s.id}">تعديل</button>` }
+    ], staff) + `<p class="muted">مجموع رواتب الموظفين في كل صندوق يجب أن يساوي مبلغ الصندوق في «الصناديق ← قواعد التقسيم».</p>`;
+    const stForm = (s = {}) => modal(s.id ? 'تعديل ' + s.name : 'موظف جديد', `
+      <label class="full">الاسم *<input name="name" required value="${esc(s.name || '')}"></label>
+      <label>الراتب الأساسي (دينار)<input type="number" step="any" name="base_jod" value="${esc(s.base_jod ?? 0)}"></label>
+      <label>يُصرف من صندوق<select name="fund_key">${salFunds.map(f => `<option value="${f.key}" ${f.key === (s.fund_key || 'sal_staff') ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></label>
+      <label class="chk"><input type="checkbox" name="active" ${s.active !== false ? 'checked' : ''}> فعّال</label>
+      <label class="full">ملاحظات<input name="notes" value="${esc(s.notes || '')}"></label>`,
+    async f => {
+      f.base_jod = Number(f.base_jod || 0);
+      const { error } = s.id ? await sb.from('staff_pay').update(f).eq('id', s.id) : await sb.from('staff_pay').insert(f);
+      if (fail(error)) return false; toast('تم الحفظ'); route();
+    });
+    $('#addSt').onclick = () => stForm();
+    $$('[data-est]', main).forEach(b => b.onclick = () => stForm(staff.find(s => s.id === b.dataset.est)));
+  }
+
+  $('#pm').onchange = e => { F.month = e.target.value; route(); };
+  $$('[data-tab]', main).forEach(b => b.onclick = () => { F.tab = b.dataset.tab; route(); });
+  $('#genP').onclick = async () => {
+    const ins = [];
+    for (const s of staff.filter(s => s.active)) {
+      const advSum = jSum(mAdv.filter(a => a.staff_id === s.id), 'amount_jod');
+      const ex = pr.find(r => r.staff_id === s.id);
+      if (!ex) ins.push({ month: F.month, staff_id: s.id, base_jod: s.base_jod, advance_jod: advSum });
+      else if (!ex.paid) await sb.from('payroll').update({ base_jod: s.base_jod, advance_jod: advSum }).eq('id', ex.id);
+    }
+    if (ins.length) { const { error } = await sb.from('payroll').insert(ins); if (fail(error)) return; }
+    toast('تم تجهيز كشف ' + monthLabel(F.month)); route();
+  };
+  $('#addAdv').onclick = () => modal('سلفة لموظف', `
+    <label>الموظف *<select name="staff_id" required>${staff.filter(s => s.active).map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
+    <label>المبلغ (دينار) *<input type="number" step="any" min="0.01" name="amount_jod" required></label>
+    <label>تاريخ السلفة<input type="date" name="given_at" value="${esc(today())}"></label>
+    <label>تُخصم من راتب شهر<input type="month" name="deduct_month" value="${esc(F.month.slice(0, 7))}"></label>
+    <label>من حساب<select name="account_id">${accOptsJ(accs || [], ((accs || []).find(a => a.kind === 'cash') || {}).id)}</select></label>
+    <label class="full">ملاحظات<input name="notes"></label>`,
+  async f => {
+    const s = staff.find(x => x.id === f.staff_id);
+    f.amount_jod = Number(f.amount_jod); f.deduct_month = (f.deduct_month || F.month.slice(0, 7)) + '-01';
+    const eid = await payFromFund({ fund_key: s.fund_key, amount_jod: f.amount_jod, account_id: f.account_id, category: 'salary', spent_at: f.given_at, notes: `سلفة ${s.name} (تُخصم من ${f.deduct_month.slice(0, 7)})` });
+    if (!eid) return false;
+    const { error } = await sb.from('salary_advances').insert({ ...f, expense_id: eid });
+    if (fail(error)) { await unpayExpense(eid); return false; }
+    const row = pr.find(r => r.staff_id === s.id);
+    if (f.deduct_month === F.month && row && !row.paid) await sb.from('payroll').update({ advance_jod: Number(row.advance_jod) + f.amount_jod }).eq('id', row.id);
+    toast('سُجّلت السلفة'); route();
+  }, 'تسجيل السلفة');
+}
+
+/* --------- مستحقات المدربين --------- */
+async function viewTrainerDues(main) {
+  const F = S.trF2 || (S.trF2 = { show: 'open' });
+  const [{ data: cs, error }, { data: accs }, { data: al }, { data: ex }] = await Promise.all([
+    sb.from('cohorts').select('*').not('trainer_name', 'is', null).neq('status', 'cancelled').order('start_date', { ascending: false }),
+    sb.from('money_accounts').select('*').order('created_at'),
+    sb.from('fund_allocations').select('amount_usd').eq('fund_key', 'trainers'),
+    sb.from('expenses').select('amount').eq('fund_key', 'trainers')
+  ]);
+  if (error) { main.innerHTML = `<div class="warn">${esc(error.message)}</div>`; return; }
+  const t0 = today();
+  const due = c => c.end_date ? addDays(c.end_date, 7) : null;
+  const owed = c => jod((Number(c.trainer_day_rate) || 0) * (Number(c.training_days) || 0));
+  const st = c => c.trainer_paid ? ['b-ok', 'مدفوع'] : !c.end_date ? ['b-new', 'لا يوجد تاريخ نهاية'] : due(c) < t0 ? ['b-bad', 'متأخر'] : due(c) <= addDays(t0, 7) ? ['b-orange', 'مستحق هذا الأسبوع'] : ['b-contacted', 'قادم'];
+  const list = (cs || []).filter(c => F.show === 'all' || !c.trainer_paid);
+  const unpaid = (cs || []).filter(c => !c.trainer_paid);
+  const late = unpaid.filter(c => c.end_date && due(c) < t0), week = unpaid.filter(c => c.end_date && due(c) >= t0 && due(c) <= addDays(t0, 7));
+  const fundBal = jod(jSum(al || [], 'amount_usd') - jSum(ex || [], 'amount'));
+  const sumOwed = arr => arr.reduce((s, c) => s + owed(c), 0);
+  main.innerHTML = `<div class="head"><h1>مستحقات المدربين</h1></div>
+    <p class="muted">المستحق = عدد الأيام × أجر اليوم (من صفحة الدفعة). موعد الدفع = نهاية الدورة + 7 أيام. الدفع يُخصم من صندوق «أجور المدربين».</p>
+    <div class="grid k4" style="margin-bottom:12px">
+      <div class="kpi ${late.length ? 'red' : ''}"><div class="n">${jodN(sumOwed(late))}</div><div class="l">متأخر (${late.length} دورة)</div></div>
+      <div class="kpi ${week.length ? 'orange' : ''}"><div class="n">${jodN(sumOwed(week))}</div><div class="l">مستحق خلال 7 أيام (${week.length})</div></div>
+      <div class="kpi"><div class="n">${jodN(sumOwed(unpaid))}</div><div class="l">كل غير المدفوع (${unpaid.length})</div></div>
+      <div class="kpi ${fundBal < sumOwed(unpaid) ? 'orange' : 'green'}"><div class="n">${jodN(fundBal)}</div><div class="l">رصيد صندوق المدربين</div></div></div>
+    <div class="filters"><label>عرض <select id="tShow"><option value="open" ${F.show === 'open' ? 'selected' : ''}>غير المدفوع</option><option value="all" ${F.show === 'all' ? 'selected' : ''}>الكل</option></select></label></div>` +
+    table([
+      { t: 'الدورة', f: c => `<a href="#/cohort/${c.id}"><b>${esc(progName(c.program_id))}</b></a><br><span class="muted">${esc(c.title || '')}</span>` },
+      { t: 'المدرب', f: c => `<b>${esc(c.trainer_name)}</b>` },
+      { t: 'الأيام × الأجر', num: true, f: c => `${Number(c.training_days) || 0} × ${money(c.trainer_day_rate || 0)}` },
+      { t: 'المستحق', num: true, f: c => `<b>${jodN(c.trainer_paid ? c.trainer_paid_jod : owed(c))}</b>` },
+      { t: 'البداية / النهاية', f: c => `${esc(c.start_date || '—')}<br>${esc(c.end_date || '—')}` },
+      { t: 'موعد الدفع', f: c => c.trainer_paid ? esc(c.trainer_paid_at || '') : esc(due(c) || '—') },
+      { t: 'الحالة', f: c => `<span class="badge ${st(c)[0]}">${st(c)[1]}</span>` },
+      { t: '', f: c => c.trainer_paid ? `<button class="btn sm" data-tun="${c.id}">إلغاء الدفع</button>` : `<button class="btn sm green" data-tpay="${c.id}">دفع</button> <button class="btn sm" data-ted="${c.id}">تعديل</button>` }
+    ], list);
+  $('#tShow').onchange = e => { F.show = e.target.value; route(); };
+  $$('[data-ted]', main).forEach(b => b.onclick = () => {
+    const c = cs.find(x => x.id === b.dataset.ted);
+    modal('بيانات المدرب — ' + progName(c.program_id), `
+      <label>المدرب<input name="trainer_name" value="${esc(c.trainer_name || '')}"></label>
+      <label>أجر اليوم ($)<input type="number" step="any" name="trainer_day_rate" value="${esc(c.trainer_day_rate || '')}"></label>
+      <label>عدد الأيام التدريبية<input type="number" name="training_days" value="${esc(c.training_days || '')}"></label>
+      <label>تاريخ نهاية الدورة<input type="date" name="end_date" value="${esc(c.end_date || '')}"></label>`,
+    async f => {
+      f.trainer_day_rate = f.trainer_day_rate === null ? null : Number(f.trainer_day_rate); f.training_days = f.training_days === null ? null : Number(f.training_days);
+      const { error } = await sb.from('cohorts').update(f).eq('id', c.id);
+      if (fail(error)) return false; toast('تم الحفظ'); route();
+    });
+  });
+  $$('[data-tpay]', main).forEach(b => b.onclick = () => {
+    const c = cs.find(x => x.id === b.dataset.tpay);
+    modal('دفع أجر المدرب ' + c.trainer_name, `
+      <label>المبلغ (دينار) *<input type="number" step="any" min="0.01" name="amount" required value="${esc(owed(c) || '')}"></label>
+      <label>تاريخ الدفع<input type="date" name="paid_at" value="${esc(today())}"></label>
+      <label>دُفع من حساب<select name="account_id">${accOptsJ(accs || [])}</select></label>
+      <p class="muted full">المحسوب: ${Number(c.training_days) || 0} يوم × ${money(c.trainer_day_rate || 0)} = ${money((Number(c.trainer_day_rate) || 0) * (Number(c.training_days) || 0))} ≈ ${jodN(owed(c))}</p>`,
+    async f => {
+      const amt = Number(f.amount);
+      const eid = await payFromFund({ fund_key: 'trainers', amount_jod: amt, account_id: f.account_id, category: 'trainer', cohort_id: c.id, program_id: c.program_id, spent_at: f.paid_at, notes: `أجر المدرب ${c.trainer_name} — ${progName(c.program_id)} ${c.title || ''}` });
+      if (!eid) return false;
+      const { error } = await sb.from('cohorts').update({ trainer_paid: true, trainer_paid_at: f.paid_at, trainer_paid_jod: amt, trainer_expense_id: eid }).eq('id', c.id);
+      if (fail(error)) { await unpayExpense(eid); return false; }
+      toast('سُجّل دفع أجر المدرب'); route();
+    }, 'تأكيد الدفع');
+  });
+  $$('[data-tun]', main).forEach(b => b.onclick = async () => {
+    const c = cs.find(x => x.id === b.dataset.tun);
+    if (!confirm('إلغاء دفع أجر المدرب؟ سيُحذف المصروف المرتبط.')) return;
+    if (!(await unpayExpense(c.trainer_expense_id))) return;
+    const { error } = await sb.from('cohorts').update({ trainer_paid: false, trainer_paid_at: null, trainer_paid_jod: null, trainer_expense_id: null }).eq('id', c.id);
+    if (!fail(error)) route();
+  });
+}
+
 /* ---------------------------------------------------------------------
    4) الدفعات (الشُّعب) وقوائم الانتظار
    --------------------------------------------------------------------- */
@@ -2374,6 +2678,7 @@ function cohortForm(c = {}) {
     <label>المدرب<input name="trainer_name" value="${esc(c.trainer_name)}"></label>
     <label>أجر اليوم التدريبي ($)<input type="number" step="any" name="trainer_day_rate" value="${esc(c.trainer_day_rate)}"></label>
     <label>عدد الأيام التدريبية<input type="number" name="training_days" value="${esc(c.training_days)}"></label>
+    <label>تاريخ نهاية الدورة (لموعد دفع المدرب)<input type="date" name="end_date" value="${esc(c.end_date)}"></label>
     <label>الحد الأدنى للطلاب<input type="number" name="min_students" value="${esc(c.min_students || 5)}"></label>
     <label>العدد المستهدف<input type="number" name="target_students" value="${esc(c.target_students || 10)}"></label>
     <label>الحالة<select name="status">${opts(L.cohort, c.status || 'collecting')}</select></label>

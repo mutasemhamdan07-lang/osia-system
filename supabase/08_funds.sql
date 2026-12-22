@@ -46,9 +46,9 @@ insert into public.funds (key, name, kind, value, currency, priority, action, no
   ('trainers',  'أجور المدربين',                     'percent',     20,  'USD', 20, 'keep',     'نسبة من كل حوالة، تُصرف بعد نهاية الدورة بأسبوع'),
   ('ads',       'الإعلانات',                          'monthly',     800, 'USD', 30, 'keep',     'ميزانية شهرية'),
   ('subs',      'الاشتراكات (Google Meet + الذكاء الاصطناعي)', 'monthly', 220, 'USD', 40, 'keep', '70$ + 150$ شهريًا'),
-  ('sal_staff', 'رواتب فريق المبيعات',                'monthly',     612, 'JOD', 50, 'withdraw', 'سامر وبيان ونور وفرح'),
-  ('sal_baraa', 'راتب براءة',                         'monthly',     200, 'JOD', 60, 'withdraw', null),
-  ('sal_sally', 'راتب سالي',                          'monthly',     700, 'JOD', 70, 'withdraw', null),
+  ('sal_staff', 'رواتب فريق المبيعات',                'monthly',     0, 'JOD', 50, 'withdraw', null),
+  ('sal_baraa', 'راتب براءة',                         'monthly',     0, 'JOD', 60, 'withdraw', null),
+  ('sal_sally', 'راتب سالي',                          'monthly',     0, 'JOD', 70, 'withdraw', null),
   ('reserve',   'الاحتياطي',                          'overflow',    20,  'USD', 80, 'keep',     'نسبة من الفائض بعد اكتمال كل ما سبق'),
   ('profit',    'الأرباح',                            'overflow',    80,  'USD', 90, 'withdraw', 'نسبة من الفائض')
 on conflict (key) do nothing;
