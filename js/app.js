@@ -211,6 +211,7 @@ const NAV = [
   { h: '#/certificates', t: 'الشهادات', i: '🎓', ops: true },
   { h: '#/cohorts', t: 'الدفعات وقوائم الانتظار', i: '📅' },
   { h: '#/programs', t: 'البرامج', i: '📚' },
+  { h: '#/brochures', t: 'كتيبات الدورات', i: '📘' },
   { sec: 'الإدارة', admin: true },
   { h: '#/invoices', t: 'الفواتير', i: '🧾', admin: true },
   { h: '#/admin/transfers', t: 'الحوالات الواردة', i: '🏦', admin: true },
@@ -267,6 +268,7 @@ const ROUTES = [
   [/^#\/cohorts$/, viewCohorts],
   [/^#\/cohort\/([\w-]+)$/, viewCohort],
   [/^#\/programs$/, viewPrograms],
+  [/^#\/brochures$/, viewBrochures],
   [/^#\/admin\/reports$/, viewReports, true],
   [/^#\/admin\/expenses$/, viewExpenses, true],
   [/^#\/admin\/ads$/, viewAdAccounts, true],
@@ -2947,6 +2949,91 @@ function programForm(p = {}) {
     if (fail(error)) return false;
     await loadShared(); toast('تم الحفظ'); route();
   });
+}
+
+/* كتيبات الدورات: ملف لكل برنامج في Supabase Storage (حاوية brochures الخاصة) */
+async function brochureDownload(p) {
+  const ext = (p.brochure_path.split('.').pop() || 'pdf').toLowerCase();
+  const { data, error } = await sb.storage.from('brochures').createSignedUrl(p.brochure_path, 300, { download: `كتيب - ${p.name_ar}.${ext}` });
+  if (fail(error)) return;
+  const a = document.createElement('a'); a.href = data.signedUrl; a.target = '_blank'; a.rel = 'noopener';
+  document.body.appendChild(a); a.click(); a.remove();
+}
+async function brochureOpen(p) {
+  const { data, error } = await sb.storage.from('brochures').createSignedUrl(p.brochure_path, 300);
+  if (fail(error)) return;
+  window.open(data.signedUrl, '_blank', 'noopener');
+}
+function brochureUpload(p, after) {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.pdf,.png,.jpg,.jpeg,.pptx,.docx';
+  inp.onchange = async () => {
+    const f = inp.files[0]; if (!f) return;
+    if (f.size > 50 * 1024 * 1024) { toast('حجم الملف أكبر من 50 ميجا', true); return; }
+    const ext = (f.name.split('.').pop() || 'pdf').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const path = `${p.id}/${Date.now()}.${ext}`;
+    toast('جارٍ رفع الكتيّب…');
+    const { error } = await sb.storage.from('brochures').upload(path, f, { contentType: f.type || 'application/octet-stream' });
+    if (fail(error)) return;
+    const old = p.brochure_path;
+    const upd = { brochure_path: path, brochure_name: f.name, brochure_updated_at: new Date().toISOString() };
+    const { error: e2 } = await sb.from('programs').update(upd).eq('id', p.id);
+    if (fail(e2)) return;
+    if (old) await sb.storage.from('brochures').remove([old]);
+    Object.assign(p, upd);
+    toast('تم رفع الكتيّب');
+    after && after();
+  };
+  inp.click();
+}
+async function brochureRemove(p, after) {
+  if (!confirm(`حذف كتيّب «${p.name_ar}»؟`)) return;
+  const { error } = await sb.storage.from('brochures').remove([p.brochure_path]);
+  if (fail(error)) return;
+  const upd = { brochure_path: null, brochure_name: null, brochure_updated_at: null };
+  const { error: e2 } = await sb.from('programs').update(upd).eq('id', p.id);
+  if (fail(e2)) return;
+  Object.assign(p, upd);
+  toast('تم حذف الكتيّب');
+  after && after();
+}
+async function viewBrochures(main) {
+  const F = JSON.parse(sessionStorage.getItem('brFilters') || '{"has":"1"}');
+  main.innerHTML = `<div class="head"><h1>📘 كتيبات الدورات</h1></div>
+    <p class="muted">${isAdmin() ? 'ارفع كتيّبًا واحدًا لكل برنامج. عند رفع نسخة جديدة تُستبدل القديمة تلقائيًا.' : 'ابحث عن البرنامج واضغط «تحميل» في أي وقت. الكتيبات هنا هي النسخة الأحدث دائمًا.'}</p>
+    <div class="filters"><input id="q" placeholder="بحث باسم البرنامج" value="${esc(F.q)}">
+      <select id="fk">${opts(L.kind, F.kind, 'كل الأنواع')}</select>
+      <select id="fd"><option value="">كل الأقسام</option>${[...new Set(S.programs.map(p => p.department))].map(d => `<option ${d === F.dept ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select>
+      <select id="fh"><option value="1">التي لها كتيّب</option><option value="0">بدون كتيّب</option><option value="">الكل</option></select></div>
+    <div class="grid k4" id="kp"></div><div id="list"></div>`;
+  $('#fh').value = F.has ?? '1';
+  const draw = () => {
+    const f = { q: $('#q').value.trim(), kind: $('#fk').value, dept: $('#fd').value, has: $('#fh').value };
+    sessionStorage.setItem('brFilters', JSON.stringify(f));
+    const act = S.programs.filter(p => p.active);
+    const withB = act.filter(p => p.brochure_path).length;
+    $('#kp').innerHTML = `<div class="kpi"><div class="n">${withB}</div><div class="l">برامج لها كتيّب</div></div>
+      <div class="kpi orange"><div class="n">${act.length - withB}</div><div class="l">برامج نشطة بدون كتيّب</div></div>`;
+    const rows = S.programs.filter(p => (p.active || p.brochure_path) && (!f.kind || p.kind === f.kind) && (!f.dept || p.department === f.dept) &&
+      (f.has === '' || (f.has === '1' ? !!p.brochure_path : !p.brochure_path)) &&
+      (!f.q || (p.name_ar + ' ' + (p.name_en || '') + ' ' + (p.aliases || '')).toLowerCase().includes(f.q.toLowerCase())));
+    $('#list').innerHTML = `<p class="muted">عدد النتائج: ${rows.length}</p>` + table([
+      { t: 'البرنامج', f: r => esc(r.name_ar) + (r.name_en ? `<br><span class="muted" dir="ltr">${esc(r.name_en)}</span>` : '') },
+      { t: 'النوع', f: r => esc(L.kind[r.kind]) },
+      { t: 'القسم', f: r => esc(r.department) },
+      { t: 'آخر تحديث', f: r => r.brochure_updated_at ? esc(fdt(r.brochure_updated_at)) : '<span class="muted">لا يوجد كتيّب</span>' },
+      { t: '', f: r => (r.brochure_path ? `<button class="btn sm green" data-dl="${r.id}">⬇️ تحميل</button> <button class="btn sm" data-op="${r.id}">👁️ عرض</button>` : '') +
+          (isAdmin() ? ` <button class="btn sm ${r.brochure_path ? '' : 'primary'}" data-up="${r.id}">${r.brochure_path ? '🔁 استبدال' : '⬆️ رفع كتيّب'}</button>${r.brochure_path ? ` <button class="btn sm danger" data-rm="${r.id}">حذف</button>` : ''}` : '') }
+    ], rows);
+    const P = id => S.programs.find(p => p.id === id);
+    $$('[data-dl]', main).forEach(b => b.onclick = () => brochureDownload(P(b.dataset.dl)));
+    $$('[data-op]', main).forEach(b => b.onclick = () => brochureOpen(P(b.dataset.op)));
+    $$('[data-up]', main).forEach(b => b.onclick = () => brochureUpload(P(b.dataset.up), draw));
+    $$('[data-rm]', main).forEach(b => b.onclick = () => brochureRemove(P(b.dataset.rm), draw));
+  };
+  $('#q').addEventListener('input', draw);
+  $$('.filters select', main).forEach(el => el.addEventListener('change', draw));
+  draw();
 }
 
 async function viewPrograms(main) {
