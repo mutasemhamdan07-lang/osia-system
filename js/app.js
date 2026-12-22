@@ -2284,15 +2284,18 @@ async function viewFunds(main) {
   });
   const totalIn = s(trs || [], 'net_usd');
   const monthly = stat.filter(x => x.f.active && x.f.kind === 'monthly');
-  const short = monthly.reduce((a, x) => a + Math.max(0, x.target - x.inM), 0);
-  const salShort = monthly.filter(x => x.f.key.startsWith('sal_')).reduce((a, x) => a + Math.max(0, x.target - x.inM), 0);
+  const short = monthly.reduce((a, x) => a + Math.max(0, x.target - x.inM), 0) + stat.filter(x => x.f.action === 'withdraw').reduce((a, x) => a + Math.max(0, x.outM - x.inM), 0);
+  // سحب أكثر من النصيب (مثل مصاريف سالي): الزيادة تُؤخذ من المال المحجوز فتزيد النقص
+  const overSum = stat.filter(x => x.f.action === 'withdraw').reduce((a, x) => a + Math.max(0, x.outM - x.inM), 0);
+  const salShort = monthly.filter(x => x.f.key.startsWith('sal_')).reduce((a, x) => a + Math.max(0, x.target - x.inM), 0) + overSum;
+  const wFunds = stat.filter(x => x.f.action === 'withdraw' && x.f.active);
   const wdM = stat.filter(x => x.f.action === 'withdraw').reduce((a, x) => a + x.inM, 0);
   const wdS = stat.filter(x => x.f.action === 'withdraw' && x.inM - x.outM > 0.005);
   const avW = wdS.reduce((a, x) => a + x.inM - x.outM, 0);
   const wdList = wdS.map(x => `${esc(x.f.name)}: ${jodTxt(x.inM - x.outM)}`).join('<br>');
   const months = [...new Set([today().slice(0, 7), ...al.map(a => String(a.month).slice(0, 7))])].sort().reverse();
 
-  main.innerHTML = `<div class="head"><h1>الصناديق</h1><div class="actions"><button class="btn primary" id="spend">− صرف من صندوق</button><button class="btn" id="realloc">↻ إعادة الحساب</button></div></div>
+  main.innerHTML = `<div class="head"><h1>الصناديق</h1><div class="actions">${wFunds.map(x => `<button class="btn green" data-wd="${x.f.key}">💸 سحب من «${esc(x.f.name)}»</button>`).join('')}<button class="btn primary" id="spend">− صرف من صندوق</button><button class="btn" id="realloc">↻ إعادة الحساب</button></div></div>
     <div class="tabs"><button class="btn ${F.tab === 'month' ? 'primary' : ''}" data-tab="month">📊 الشهر</button><button class="btn ${F.tab === 'spent' ? 'primary' : ''}" data-tab="spent">📤 المصروف من الصناديق</button><button class="btn ${F.tab === 'rules' ? 'primary' : ''}" data-tab="rules">⚙️ قواعد التقسيم</button></div>
     <div class="filters"><label>الشهر <select id="fm">${months.map(x => `<option ${x === F.month ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
       <span class="muted">سعر الدولار: ${jodRate()} دينار</span></div>
@@ -2301,8 +2304,11 @@ async function viewFunds(main) {
       <div class="kpi green"><div class="n">${jodTxt(Math.max(0, avW))}</div><div class="l"><b>💵 تقدر تسحبه الآن</b>${wdList ? '<br>' + wdList : ''}</div></div>
       <div class="kpi ${salShort > 0 ? 'red' : 'green'}"><div class="n">${salShort > 0 ? jodTxt(salShort) : '✓ مكتملة'}</div><div class="l">${salShort > 0 ? 'ينقص لاكتمال الرواتب' : 'رواتب هذا الشهر'}</div></div>
       <div class="kpi ${short > 0 ? 'orange' : 'green'}"><div class="n">${short > 0 ? jodTxt(short) : '✓'}</div><div class="l">ينقص لاكتمال كل الصناديق الشهرية</div></div>
-    </div><div id="fBody"></div>`;
+    </div>
+    ${wFunds.map(x => { const o = Math.max(0, x.outM - x.inM); return `<div class="${o > 0 ? 'warn' : 'ok-box'}" style="margin-bottom:10px"><b>${esc(x.f.name)} — ${esc(F.month)}:</b> النصيب من الحوالات ${jodTxt(x.inM)} — سُحب فعلًا ${jodTxt(x.outM)} — ${o > 0 ? `<b>سُحب أكثر من النصيب بـ ${jodTxt(o)}</b>. هذه الزيادة أُخذت من المال المحجوز للرواتب والمصاريف، فزاد النقص بنفس المبلغ.` : `الباقي من النصيب ${jodTxt(x.inM - x.outM)}.`}</div>`; }).join('')}
+    <div id="fBody"></div>`;
   const body = $('#fBody');
+  $$('[data-wd]', main).forEach(b => b.onclick = () => fundSpendForm(funds, accs || [], b.dataset.wd));
 
   if (F.tab === 'month') {
     body.innerHTML = table([
