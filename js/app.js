@@ -1953,6 +1953,7 @@ function transferForm(t, accs, invs) {
     <label>تاريخ الوصول<input type="date" name="received_at" value="${esc(t.received_at || today())}"></label>
     <label>طريقة التحويل<select name="method">${opts(L.method, t.method || 'bank')}</select></label>
     <label>نوع الدخل<select name="kind"><option value="student" ${t.kind !== 'other' ? 'selected' : ''}>من طالب</option><option value="other" ${t.kind === 'other' ? 'selected' : ''}>دخل آخر (ليس من طالب)</option></select></label>
+    <label>الحوالة باسم مين؟ (المستلم) *<input name="receiver_name" required list="rcvList" value="${esc(t.receiver_name || '')}" placeholder="مثال: سالي أبو زيد"><datalist id="rcvList">${(S.rcvNames || []).map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
     <label>اسم المحوِّل<input name="sender_name" value="${esc(t.sender_name || '')}"></label>
     <label>دولة المحوِّل<input name="sender_country" value="${esc(t.sender_country || '')}"></label>
     <label>المبلغ الواصل *<input type="number" step="0.01" min="0.01" name="amount" required value="${esc(t.amount || '')}"></label>
@@ -2056,7 +2057,7 @@ async function viewTransfers(main) {
   const accName = id => (accs.find(a => a.id === id) || {}).name || '—';
   const qn = F.q.trim().toLowerCase();
   const rows = trs.filter(t => (!F.acc || t.account_id === F.acc) && (!F.st || trState(t) === F.st) &&
-    (!qn || [t.ref_no, t.sender_name, t.reference, t.notes].join(' ').toLowerCase().includes(qn)));
+    (!qn || [t.ref_no, t.receiver_name, t.sender_name, t.reference, t.notes].join(' ').toLowerCase().includes(qn)));
   const sum = (a, k) => a.reduce((s, x) => s + Number(x[k] || 0), 0);
   const unm = trs.filter(t => ['unmatched', 'partial'].includes(trState(t)));
   main.innerHTML = `<div class="head"><h1>الحوالات الواردة</h1><div class="actions"><button class="btn primary" id="addTr">+ حوالة واردة</button><button class="btn" id="csvTr">تصدير Excel</button></div></div>
@@ -2077,13 +2078,18 @@ async function viewTransfers(main) {
     <div id="tBody"></div>`;
   const body = $('#tBody');
   if (F.tab === 'tr') {
+    S.rcvNames = [...new Set([...(S.rcvNames || []), ...trs.map(t => t.receiver_name).filter(Boolean)])];
+    const rcvs = [...new Set(trs.map(t => t.receiver_name || '—'))].map(n => { const x = trs.filter(t => (t.receiver_name || '—') === n); return { n, c: x.length, net: sum(x, 'net_usd') }; });
     const perAcc = accs.map(a => { const x = trs.filter(t => t.account_id === a.id); return { a, n: x.length, orig: sum(x, 'amount'), usd: sum(x, 'amount_usd'), fee: sum(x, 'fee_usd'), net: sum(x, 'net_usd') }; }).filter(x => x.n);
     body.innerHTML = (perAcc.length ? `<h2>حسب الحساب</h2>` + table([
       { t: 'الحساب', f: x => `<b>${esc(x.a.name)}</b>` }, { t: 'عدد الحوالات', num: true, f: x => x.n },
       { t: 'بالدولار', num: true, f: x => money(x.usd) }, { t: 'العمولات', num: true, f: x => money(x.fee) }, { t: 'الصافي', num: true, f: x => money(x.net) }
-    ], perAcc) : '') + `<h2>الحوالات (${rows.length})</h2>` + table([
+    ], perAcc) : '') + (rcvs.length ? `<h2>حسب المستلم (الحوالة باسم مين)</h2>` + table([
+      { t: 'المستلم', f: x => `<b>${esc(x.n)}</b>` }, { t: 'عدد الحوالات', num: true, f: x => x.c }, { t: 'الصافي', num: true, f: x => money(x.net) }
+    ], rcvs) : '') + `<h2>الحوالات (${rows.length})</h2>` + table([
       { t: 'الرقم', f: t => `<b>${esc(t.ref_no)}</b><br><span class="muted">${esc(t.received_at)}</span>` },
       { t: 'الحساب', f: t => esc(accName(t.account_id)) + `<br><span class="muted">${esc(L.method[t.method] || t.method)}</span>` },
+      { t: 'باسم', f: t => `<b>${esc(t.receiver_name || '—')}</b>` },
       { t: 'المحوِّل', f: t => esc(t.sender_name || '—') + (t.reference ? `<br><span class="muted" dir="ltr">${esc(t.reference)}</span>` : '') },
       { t: 'المبلغ', num: true, f: t => cur(t.amount, t.currency) + (t.currency !== 'USD' ? `<br><span class="muted">${money(t.amount_usd)}</span>` : '') },
       { t: 'العمولة', num: true, f: t => Number(t.fee_usd) ? money(t.fee_usd) : '—' },
@@ -2143,8 +2149,8 @@ async function viewTransfers(main) {
     if (!fail(error)) { toast('تم الحذف'); route(); }
   });
   $('#csvTr').onclick = () => csvDownload(`OSIA-transfers-${F.from}-${F.to}.csv`,
-    ['الرقم', 'التاريخ', 'الحساب', 'الطريقة', 'المحوّل', 'الدولة', 'المبلغ', 'العملة', 'سعر الصرف', 'بالدولار', 'العمولة', 'الصافي', 'المربوط بطلاب', 'الحالة', 'المرجع', 'ملاحظات'],
-    rows.map(t => [t.ref_no, t.received_at, accName(t.account_id), L.method[t.method], t.sender_name, t.sender_country, t.amount, t.currency, t.rate_to_usd, t.amount_usd, t.fee_usd, t.net_usd, t.matched_usd, TR_STATE[trState(t)][1], t.reference, t.notes]));
+    ['الرقم', 'التاريخ', 'الحساب', 'الطريقة', 'باسم', 'المحوّل', 'الدولة', 'المبلغ', 'العملة', 'سعر الصرف', 'بالدولار', 'العمولة', 'الصافي', 'المربوط بطلاب', 'الحالة', 'المرجع', 'ملاحظات'],
+    rows.map(t => [t.ref_no, t.received_at, accName(t.account_id), L.method[t.method], t.receiver_name, t.sender_name, t.sender_country, t.amount, t.currency, t.rate_to_usd, t.amount_usd, t.fee_usd, t.net_usd, t.matched_usd, TR_STATE[trState(t)][1], t.reference, t.notes]));
 }
 
 
