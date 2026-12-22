@@ -578,13 +578,13 @@ function enrollForm(lead, cohorts) {
   const form = modal('تسجيل ' + lead.full_name + ' في برنامج', `
     <label class="full">البرنامج *<select name="program_id" required>${programOpts(lead.program_id)}</select></label>
     <label>الدفعة<select name="cohort_id"><option value="">— لاحقًا —</option></select></label>
-    <label>السعر الأصلي ($)<input type="number" step="0.01" min="0" name="list_price" value="${esc(p.list_price_usd || '')}"></label>
-    <label>السعر المتفق عليه ($) *<input type="number" step="0.01" min="0" name="agreed_price" required></label>
+    <label>السعر الأصلي ($)<input type="number" step="any" min="0" name="list_price" value="${esc(p.list_price_usd || '')}"></label>
+    <label>السعر المتفق عليه ($) *<input type="number" step="any" min="0" name="agreed_price" required></label>
     <label>نوع الخصم / المنحة<input name="scholarship" placeholder="مثال: خصم مبكر 60%"></label>
     <label>عدد الدفعات<select name="parts"><option value="1">دفعة واحدة</option><option value="2">دفعتان</option></select></label>
     <label>تاريخ الدفعة الأولى<input type="date" name="due1" value="${esc(today())}"></label>
     <label>تاريخ الدفعة الثانية<input type="date" name="due2" value="${esc(addDays(today(), 30))}"></label>
-    <label>مبلغ الدفعة الأولى ($)<input type="number" step="0.01" min="0" name="amount1" placeholder="تلقائي: النصف"></label>
+    <label>مبلغ الدفعة الأولى ($)<input type="number" step="any" min="0" name="amount1" placeholder="تلقائي: النصف"></label>
     <label class="full">ملاحظات<textarea name="notes"></textarea></label>`,
   async f => {
     const price = Number(f.agreed_price);
@@ -710,8 +710,8 @@ async function viewEnrollment(main, id) {
           <label class="full">البرنامج<select name="program_id">${programOpts(e.program_id)}</select></label>
           <label>الدفعة<select name="cohort_id"><option value="">—</option>${(cohorts || []).filter(c => c.program_id === e.program_id || c.id === e.cohort_id).map(c => `<option value="${c.id}" ${c.id === e.cohort_id ? 'selected' : ''}>${esc(c.title || '')} ${esc(c.start_date || '')}</option>`).join('')}</select></label>
           <label>الحالة<select name="status">${opts(L.enroll, e.status)}</select></label>
-          <label>السعر الأصلي<input type="number" step="0.01" name="list_price" value="${esc(e.list_price)}"></label>
-          <label>السعر المتفق عليه<input type="number" step="0.01" name="agreed_price" value="${esc(e.agreed_price)}"></label>
+          <label>السعر الأصلي<input type="number" step="any" name="list_price" value="${esc(e.list_price)}"></label>
+          <label>السعر المتفق عليه<input type="number" step="any" name="agreed_price" value="${esc(e.agreed_price)}"></label>
           <label>الخصم / المنحة<input name="scholarship" value="${esc(e.scholarship)}"></label>
           <label>البائع<select name="seller_id" ${isAdmin() ? '' : 'disabled'}>${staffOpts(e.seller_id)}</select></label>
           <label class="chk"><input type="checkbox" name="in_group" ${e.in_group ? 'checked' : ''}> أُضيف لجروب الواتساب</label>
@@ -766,7 +766,7 @@ async function viewEnrollment(main, id) {
   $('#pay').onclick = () => paymentForm(id, b);
   $('#addInst').onclick = () => modal('إضافة قسط', `
     <label>تاريخ الاستحقاق<input type="date" name="due_date" required value="${esc(addDays(today(), 30))}"></label>
-    <label>المبلغ ($)<input type="number" step="0.01" min="0.01" name="amount" required></label>
+    <label>المبلغ ($)<input type="number" step="any" min="0.01" name="amount" required></label>
     <label class="full">ملاحظة<input name="note"></label>`,
   async f => {
     f.enrollment_id = id; f.amount = Number(f.amount);
@@ -800,13 +800,13 @@ function newInvoiceForm() {
     <label>الدولة<input name="country"></label>
     <label>المصدر<select name="source">${opts(L.source, 'facebook')}</select></label>
     <label class="full">البرنامج *<select name="program_id" required>${programOpts(null)}</select></label>
-    <label>السعر الأصلي ($)<input type="number" step="0.01" min="0" name="list_price"></label>
-    <label>نسبة الخصم %<input type="number" step="0.001" min="0" max="100" name="disc"></label>
-    <label>المبلغ المطلوب ($) *<input type="number" step="0.01" min="0" name="agreed_price" required></label>
+    <label>السعر الأصلي ($)<input type="number" step="any" min="0" name="list_price"></label>
+    <label>نسبة الخصم %<input type="number" step="any" min="0" max="100" name="disc"></label>
+    <label>المبلغ المطلوب ($) *<input type="number" step="any" min="0" name="agreed_price" required></label>
     <label>نوع الخصم / المنحة<input name="scholarship" placeholder="اختياري"></label>
     <label>عدد الدفعات<select name="parts"><option value="1">دفعة واحدة</option><option value="2">دفعتان</option></select></label>
     <label>تاريخ الاستحقاق (الدفعة الأولى)<input type="date" name="due1" value="${esc(addDays(today(), 30))}"></label>
-    <label class="p2">مبلغ الدفعة الأولى ($)<input type="number" step="0.01" min="0" name="amount1" placeholder="تلقائي: النصف"></label>
+    <label class="p2">مبلغ الدفعة الأولى ($)<input type="number" step="any" min="0" name="amount1" placeholder="تلقائي: النصف"></label>
     <label class="p2">تاريخ الدفعة الثانية<input type="date" name="due2" value="${esc(addDays(today(), 60))}"></label>
     <p class="muted full">رقم الفاتورة يصدر تلقائيًا بالتسلسل بعد آخر فاتورة، ولا يمكن تكراره أو تعديله.</p>`,
   async f => {
@@ -1219,8 +1219,8 @@ async function viewAdAccounts(main) {
   $('#add').onclick = () => modal('حساب إعلاني جديد', `
     <label class="full">اسم الحساب *<input name="name" dir="ltr" required></label>
     <label class="full">الدورة / الدبلوم<select name="program_id">${programOpts(null, '— لا شيء الآن —')}</select></label>
-    <label>الصرف اليومي ($)<input type="number" step="0.01" min="0" name="daily_spend" value="0"></label>
-    <label>الرصيد الحالي ($)<input type="number" step="0.01" name="balance" value="0"></label>
+    <label>الصرف اليومي ($)<input type="number" step="any" min="0" name="daily_spend" value="0"></label>
+    <label>الرصيد الحالي ($)<input type="number" step="any" name="balance" value="0"></label>
     <label class="full">ملاحظات<textarea name="notes"></textarea></label>`,
   async f => {
     f.daily_spend = Number(f.daily_spend || 0); f.balance = Number(f.balance || 0);
@@ -1233,8 +1233,8 @@ async function viewAdAccounts(main) {
     const r = rows.find(x => x.id === b.dataset.up);
     modal('تحديث ' + r.name, `
       <label class="full">الدورة / الدبلوم الذي يعلن عنه الآن<select name="program_id">${programOpts(r.program_id, '— لا شيء الآن —')}</select></label>
-      <label>الصرف اليومي ($) *<input type="number" step="0.01" min="0" name="daily_spend" required value="${esc(r.daily_spend)}"></label>
-      <label>الرصيد المتبقي ($) *<input type="number" step="0.01" name="balance" required value="${esc(r.balance)}"></label>
+      <label>الصرف اليومي ($) *<input type="number" step="any" min="0" name="daily_spend" required value="${esc(r.daily_spend)}"></label>
+      <label>الرصيد المتبقي ($) *<input type="number" step="any" name="balance" required value="${esc(r.balance)}"></label>
       <label>تاريخ التسجيل<input type="date" name="log_date" value="${esc(today())}"></label>
       <label class="full">ملاحظات<textarea name="notes">${esc(r.notes || '')}</textarea></label>`,
     async f => {
@@ -1537,7 +1537,7 @@ function amountWords(n) {
 function paymentForm(enrollmentId, b) {
   const suggest = Number(b.overdue) > 0 ? b.overdue : (Number(b.balance) > 0 ? b.balance : '');
   modal('تسجيل دفعة مستلمة', `
-    <label>المبلغ بالدولار *<input type="number" step="0.01" min="0.01" name="amount" required value="${esc(suggest)}"></label>
+    <label>المبلغ بالدولار *<input type="number" step="any" min="0.01" name="amount" required value="${esc(suggest)}"></label>
     <label>طريقة الدفع<select name="method">${opts(L.method, 'bank')}</select></label>
     <label>تاريخ الدفع<input type="date" name="paid_at" value="${esc(today())}"></label>
     <label>رقم الحوالة / المرجع<input name="reference"></label>
@@ -1762,7 +1762,7 @@ function certStudentForm(body) {
     <label class="full">البرنامج *<select name="program_id" required>${programOpts(null)}</select></label>
     <label class="full">الشهادة المطلوبة<select name="cert_body"><option value="">حسب البرنامج</option>${opts(L.cert, body || null)}</select></label>
     <label class="chk"><input type="checkbox" name="paid_full" checked> دفع كامل المبلغ</label>
-    <label id="remWrap">المبلغ المتبقي عليه ($)<input type="number" step="0.01" min="0" name="remaining"></label>
+    <label id="remWrap">المبلغ المتبقي عليه ($)<input type="number" step="any" min="0" name="remaining"></label>
     <label class="chk"><input type="checkbox" name="attendance_ok"> أكمل الحضور</label>
     <label class="chk"><input type="checkbox" name="exam_passed"> اجتاز الامتحان</label>
     <label class="full">ملاحظات<textarea name="notes"></textarea></label>`,
@@ -1916,7 +1916,7 @@ async function loadLiveRates() {
   } catch (e) { LIVE_JOD = null; }
   return LIVE_JOD;
 }
-const jodPer = c => c === 'JOD' ? 1 : c === 'USD' ? jodRate() : ((LIVE_JOD && LIVE_JOD[c]) || Number(localStorage.getItem('jodrate_' + c)) || DEF_JOD[c] || 1);
+const jodPer = c => c === 'JOD' ? 1 : c === 'USD' ? jodRate() : Math.round(((LIVE_JOD && LIVE_JOD[c]) || Number(localStorage.getItem('jodrate_' + c)) || DEF_JOD[c] || 1) * 1e6) / 1e6;
 const lastRate = c => jodPer(c) / jodRate();
 const cur = (n, c) => c === 'USD' ? jodTxt(n) : c === 'JOD' ? jodN(n) : `${Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${c}`;
 const jodN = n => (Math.round(Number(n || 0) * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' د.أ';
@@ -1968,14 +1968,14 @@ function transferForm(t, accs, invs) {
     <label>الحوالة باسم مين؟ (المستلم) *<input name="receiver_name" required list="rcvList" value="${esc(t.receiver_name || '')}" placeholder="مثال: سالي أبو زيد"><datalist id="rcvList">${(S.rcvNames || []).map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
     <label>اسم المحوِّل<input name="sender_name" value="${esc(t.sender_name || '')}"></label>
     <label>دولة المحوِّل<input name="sender_country" value="${esc(t.sender_country || '')}"></label>
-    <label>المبلغ الواصل *<input type="number" step="0.01" min="0.01" name="amount" required value="${esc(t.amount || '')}"></label>
+    <label>المبلغ الواصل *<input type="number" step="any" min="0.01" name="amount" required value="${esc(t.amount || '')}"></label>
     <label>العملة<select name="currency">${opts(CURR, c0)}</select></label>
-    <label id="rateL">سعر الصرف: 1 من العملة = كم دينار أردني؟<input type="number" step="0.000001" min="0" name="rate_jod" value="${esc(t.rate_to_usd ? Math.round(t.rate_to_usd * jodRate() * 1e6) / 1e6 : jodPer(c0))}"><small class="muted" id="rateSrc"></small></label>
-    <label>عمولة الحوالة على الأكاديمية (دينار)<input type="number" step="0.01" min="0" name="fee_jod" value="${esc(t.fee_usd ? Math.round(t.fee_usd * jodRate() * 100) / 100 : 0)}"></label>
+    <label id="rateL">سعر الصرف: 1 من العملة = كم دينار أردني؟<input type="number" step="any" min="0" name="rate_jod" value="${esc(t.rate_to_usd ? Math.round(t.rate_to_usd * jodRate() * 1e6) / 1e6 : jodPer(c0))}"><small class="muted" id="rateSrc"></small></label>
+    <label>عمولة الحوالة على الأكاديمية (دينار)<input type="number" step="any" min="0" name="fee_jod" value="${esc(t.fee_usd ? Math.round(t.fee_usd * jodRate() * 100) / 100 : 0)}"></label>
     <div class="full kpi" id="usdBox" style="padding:8px 12px"></div>
     <label class="full">رقم الحوالة / المرجع (MTCN أو رقم العملية)<input name="reference" dir="ltr" value="${esc(t.reference || '')}"></label>
     ${isNew ? `<div class="full" id="linkBox"><b>ربطها بفاتورة طالب الآن (اختياري)</b>${invoicePicker(invs)}
-      <label>المبلغ الذي يُحسب للطالب بالدولار (عملة الفاتورة)<input type="number" step="0.01" min="0" name="link_amount"></label></div>` : ''}
+      <label>المبلغ الذي يُحسب للطالب بالدولار (عملة الفاتورة)<input type="number" step="any" min="0" name="link_amount"></label></div>` : ''}
     <label class="full">ملاحظات<textarea name="notes">${esc(t.notes || '')}</textarea></label>`,
   async f => {
     const link = f.enrollment_id, linkAmt = Number(f.link_amount || 0);
@@ -2053,7 +2053,7 @@ async function matchTransfer(t, invs) {
       ], sugg) : '<p class="muted">لا توجد دفعات بانتظار التأكيد.</p>'}
       <h3>2) أو سجّل دفعة جديدة لطالب من هذه الحوالة</h3>
       ${invoicePicker(invs)}
-      <label>المبلغ الذي يُحسب للطالب بالدولار (عملة الفاتورة)<input type="number" step="0.01" min="0.01" name="amt" value="${remain > 0 ? remain : ''}"></label>
+      <label>المبلغ الذي يُحسب للطالب بالدولار (عملة الفاتورة)<input type="number" step="any" min="0.01" name="amt" value="${remain > 0 ? remain : ''}"></label>
     </div>`,
   async f => {
     if (!f.enrollment_id) { toast('اختر فاتورة الطالب أو اضغط «ربط وتأكيد» على دفعة موجودة', true); return false; }
@@ -2144,7 +2144,7 @@ async function viewTransfers(main) {
       <label>النوع<select name="kind">${opts(ACC_KIND, a.kind || 'bank')}</select></label>
       <label>العملة<select name="currency">${opts(CURR, a.currency || 'JOD')}</select></label>
       <label>باسم<input name="holder" value="${esc(a.holder || '')}"></label>
-      <label>الرصيد الافتتاحي (بعملة الحساب)<input type="number" step="0.01" name="opening_balance" value="${esc(a.opening_balance ?? 0)}"></label>
+      <label>الرصيد الافتتاحي (بعملة الحساب)<input type="number" step="any" name="opening_balance" value="${esc(a.opening_balance ?? 0)}"></label>
       <label>تاريخ الرصيد الافتتاحي<input type="date" name="opening_date" value="${esc(a.opening_date || today())}"></label>
       <label class="chk"><input type="checkbox" name="active" ${a.active !== false ? 'checked' : ''}> فعّال</label>
       <label class="full">ملاحظات<textarea name="notes">${esc(a.notes || '')}</textarea></label>`,
@@ -2221,7 +2221,7 @@ async function showAllocation(t) {
 function fundSpendForm(funds, accs, fundKey) {
   const fm = modal('صرف من صندوق', `
     <label class="full">الصندوق *<select name="fund_key" required>${funds.map(f => `<option value="${f.key}" ${f.key === fundKey ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></label>
-    <label>المبلغ *<input type="number" step="0.01" min="0.01" name="amount_original" required></label>
+    <label>المبلغ *<input type="number" step="any" min="0.01" name="amount_original" required></label>
     <label>العملة<select name="currency"><option value="JOD">دينار</option><option value="USD">دولار</option></select></label>
     <label>التاريخ<input type="date" name="spent_at" value="${esc(today())}"></label>
     <label>من حساب<select name="account_id"><option value="">—</option>${accs.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>
@@ -2317,7 +2317,7 @@ async function viewFunds(main) {
     });
   } else {
     body.innerHTML = `<div class="ok-box">ترتيب التقسيم لكل حوالة: <b>1)</b> رسوم الشهادة لكل طالب دبلوم (مرة واحدة لكل تسجيل)، ثم <b>2)</b> النسب الثابتة (المدربون)، ثم <b>3)</b> الصناديق الشهرية بالترتيب حتى يكتمل مبلغ كل واحد منها في الشهر، ثم <b>4)</b> الفائض يُقسم بين الاحتياطي والأرباح. الرقم الأصغر في «الترتيب» يأخذ أولًا.</div>
-      <div class="card" style="margin:10px 0"><form class="f" id="rateF"><label>سعر الدولار بالدينار<input type="number" step="0.0001" name="usd_to_jod" value="${esc(jodRate())}"></label><div><button class="btn primary">حفظ السعر</button></div></form></div>
+      <div class="card" style="margin:10px 0"><form class="f" id="rateF"><label>سعر الدولار بالدينار<input type="number" step="any" name="usd_to_jod" value="${esc(jodRate())}"></label><div><button class="btn primary">حفظ السعر</button></div></form></div>
       <div class="actions" style="margin-bottom:8px"><button class="btn primary" id="addFund">+ صندوق جديد</button></div>` + table([
       { t: 'الترتيب', num: true, f: x => x.priority },
       { t: 'الصندوق', f: x => `<b>${esc(x.name)}</b>${x.active ? '' : ' <span class="badge b-bad">متوقف</span>'}${x.notes ? `<br><span class="muted">${esc(x.notes)}</span>` : ''}` },
@@ -2329,7 +2329,7 @@ async function viewFunds(main) {
       ${x.key ? '' : '<label>رمز قصير بالإنجليزية *<input name="key" required pattern="[a-z_]+" placeholder="commission"></label>'}
       <label class="full">الاسم *<input name="name" required value="${esc(x.name || '')}"></label>
       <label>نوع القاعدة<select name="kind">${opts(FUND_KIND, x.kind || 'monthly')}</select></label>
-      <label>القيمة (مبلغ أو نسبة)<input type="number" step="0.01" name="value" value="${esc(x.value ?? 0)}"></label>
+      <label>القيمة (مبلغ أو نسبة)<input type="number" step="any" name="value" value="${esc(x.value ?? 0)}"></label>
       <label>العملة (للمبالغ)<select name="currency"><option value="JOD" ${x.currency !== 'USD' ? 'selected' : ''}>دينار</option><option value="USD" ${x.currency === 'USD' ? 'selected' : ''}>دولار</option></select></label>
       <label>الترتيب<input type="number" name="priority" value="${esc(x.priority ?? 100)}"></label>
       <label>الإجراء<select name="action"><option value="keep" ${x.action !== 'withdraw' ? 'selected' : ''}>يبقى في الحساب</option><option value="withdraw" ${x.action === 'withdraw' ? 'selected' : ''}>يُسحب نقدًا</option></select></label>
@@ -2372,7 +2372,7 @@ function cohortForm(c = {}) {
     <label>تاريخ البدء<input type="date" name="start_date" value="${esc(c.start_date)}"></label>
     <label>المواعيد<input name="schedule_text" placeholder="السبت والثلاثاء 6-9 مساءً" value="${esc(c.schedule_text)}"></label>
     <label>المدرب<input name="trainer_name" value="${esc(c.trainer_name)}"></label>
-    <label>أجر اليوم التدريبي ($)<input type="number" step="0.01" name="trainer_day_rate" value="${esc(c.trainer_day_rate)}"></label>
+    <label>أجر اليوم التدريبي ($)<input type="number" step="any" name="trainer_day_rate" value="${esc(c.trainer_day_rate)}"></label>
     <label>عدد الأيام التدريبية<input type="number" name="training_days" value="${esc(c.training_days)}"></label>
     <label>الحد الأدنى للطلاب<input type="number" name="min_students" value="${esc(c.min_students || 5)}"></label>
     <label>العدد المستهدف<input type="number" name="target_students" value="${esc(c.target_students || 10)}"></label>
@@ -2505,7 +2505,7 @@ function programForm(p = {}) {
     <label>القسم<input name="department" required value="${esc(p.department)}" list="depts"></label>
     <datalist id="depts">${[...new Set(S.programs.map(x => x.department))].map(d => `<option value="${esc(d)}">`).join('')}</datalist>
     <label>الساعات / المدة<input name="hours" value="${esc(p.hours)}"></label>
-    <label>السعر الأصلي ($)<input type="number" step="0.01" name="list_price_usd" value="${esc(p.list_price_usd)}"></label>
+    <label>السعر الأصلي ($)<input type="number" step="any" name="list_price_usd" value="${esc(p.list_price_usd)}"></label>
     <label class="full">جهة الشهادة<select name="cert_body">${opts(L.cert, p.cert_body || 'osia')}</select></label>
     <label class="full">أسماء أخرى للبرنامج (افصل بينها بـ ؛)<input name="aliases" value="${esc(p.aliases)}"></label>
     <label class="chk"><input type="checkbox" name="active" ${p.active !== false ? 'checked' : ''}> نشط ويظهر في القوائم</label>
@@ -2604,7 +2604,7 @@ async function viewExpenses(main) {
     ], rows)}`;
   $('#add').onclick = () => modal('مصروف جديد', `
     <label>النوع<select name="category">${opts(L.category, 'ads')}</select></label>
-    <label>المبلغ ($) *<input type="number" step="0.01" name="amount" required></label>
+    <label>المبلغ ($) *<input type="number" step="any" name="amount" required></label>
     <label>التاريخ<input type="date" name="spent_at" value="${esc(today())}"></label>
     <label class="full">البرنامج<select name="program_id">${programOpts(null, '— عام —')}</select></label>
     <label class="full">الدفعة<select name="cohort_id"><option value="">— عام —</option>${(cs || []).map(c => `<option value="${c.id}">${esc(progName(c.program_id))} — ${esc(c.title || '')} ${esc(c.start_date || '')}</option>`).join('')}</select></label>
