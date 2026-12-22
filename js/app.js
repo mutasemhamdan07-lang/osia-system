@@ -174,7 +174,7 @@ function csvDownload(name, header, rows) {
 async function loadShared() {
   const [p, s, st] = await Promise.all([
     sb.from('programs').select('*').order('kind').order('name_ar'),
-    sb.from('profiles').select('id,full_name,role,active,email,phone').order('full_name'),
+    sb.from('profiles').select('id,full_name,role,active,email,phone,can_consult').order('full_name'),
     sb.from('settings').select('*')
   ]);
   S.programs = p.data || [];
@@ -212,6 +212,9 @@ const NAV = [
   { h: '#/cohorts', t: 'الدفعات وقوائم الانتظار', i: '📅' },
   { h: '#/programs', t: 'البرامج', i: '📚' },
   { h: '#/brochures', t: 'كتيبات الدورات', i: '📘' },
+  { sec: 'الاستشارات للشركات', consult: true },
+  { h: '#/consult', t: 'المؤسسات', i: '🏢', consult: true },
+  { h: '#/consult/sources', t: 'مصادر الداتا', i: '📚', consult: true },
   { sec: 'الإدارة', admin: true },
   { h: '#/invoices', t: 'الفواتير', i: '🧾', admin: true },
   { h: '#/admin/transfers', t: 'الحوالات الواردة', i: '🏦', admin: true },
@@ -232,7 +235,7 @@ function shell() {
     <div class="topbar"><b>نظام أوسيا</b><button class="btn sm" id="menuBtn">القائمة</button></div>
     <aside class="sidebar" id="sb">
       <div class="brand">نظام أوسيا<small>OSIA Management</small></div>
-      <nav>${NAV.filter(n => (!n.admin || isAdmin()) && (!n.ops || canVerify())).map(n => n.sec
+      <nav>${NAV.filter(n => (!n.admin || isAdmin()) && (!n.ops || canVerify()) && (!n.consult || (typeof canConsult === 'function' && canConsult()))).map(n => n.sec
         ? `<div class="sec">${esc(n.sec)}</div>`
         : `<a href="${n.h}">${n.i} ${esc(n.t)}</a>`).join('')}</nav>
       <div class="me">${esc(S.me.full_name)}<br><span class="muted" style="color:#b9c6d6">${esc(L.role[S.me.role])}</span><br>
@@ -280,6 +283,9 @@ const ROUTES = [
   [/^#\/admin\/handoffs$/, viewHandoffs, true],
   [/^#\/daily$/, viewMyDaily],
   [/^#\/pipeline$/, viewPipeline],
+  [/^#\/consult$/, m => viewConsult(m)],
+  [/^#\/consult\/sources$/, m => viewConsultSources(m)],
+  [/^#\/consult\/([\w-]+)$/, (m, id) => viewConsultAccount(m, id)],
   [/^#\/admin\/users$/, viewUsers, true],
   [/^#\/admin\/settings$/, viewSettings, true]
 ];
@@ -334,12 +340,16 @@ async function viewToday(main) {
     .not('handed_at', 'is', null).gte('handed_at', new Date(Date.now() - 30 * 864e5).toISOString()).order('handed_at').limit(300);
   const who = scope === 'mine' ? S.me.id : scope.startsWith('u:') ? scope.slice(2) : null;
   if (who) { fq = fq.eq('owner_id', who); nq = nq.eq('owner_id', who); uq = uq.eq('owner_id', who); hq = hq.eq('owner_id', who); }
-  const [fu, nl, bal, unv, up, hd] = await Promise.all([
+  const csOn = typeof canConsult === 'function' && canConsult();
+  let cq = csOn ? sb.from('consult_accounts').select('id,name,sector,status,next_follow_up,owner_id').lte('next_follow_up', t).not('status', 'in', '(not_fit,do_not_contact)').order('next_follow_up').limit(200) : null;
+  if (cq && who) cq = cq.eq('owner_id', who);
+  const [fu, nl, bal, unv, up, hd, cs] = await Promise.all([
     fq, nq,
     sb.from('enrollment_balances').select('*').gt('overdue', 0).not('status', 'in', '(withdrawn,refunded)').order('next_due_date').limit(300),
     canVerify() ? sb.from('payments').select('id,amount,method,paid_at,reference,enrollment_id,enrollments(invoice_no,lead_id,leads(full_name))').eq('verified', false).order('paid_at').limit(100) : Promise.resolve({ data: [] }),
-    uq, hq
+    uq, hq, cq || Promise.resolve({ data: [] })
   ]);
+  const csDue = cs.data || [];
   const upcoming = up.data || [];
   const handed = (hd.data || []).filter(handoffPending);
   const handedIds = new Set(handed.map(r => r.id));
@@ -384,6 +394,14 @@ async function viewToday(main) {
       { t: 'البائع', f: r => esc(staffName(r.owner_id)) },
       { t: '', f: r => waBtn(r.phone, fillTpl('wa_follow_up', { name: r.full_name, program: progName(r.program_id), seller: S.me.full_name })) }
     ], follow, r => '#/lead/' + r.id)}
+    ${csDue.length ? `<h2>🏢 متابعات الاستشارات المستحقة — ${csDue.length}</h2>
+    ${table([
+      { t: 'المؤسسة', f: r => `<a href="#/consult/${r.id}">${esc(r.name)}</a>` },
+      { t: 'القطاع', f: r => esc(csSector(r.sector)) },
+      { t: 'الحالة', f: r => badge(CS.status, r.status) },
+      { t: 'موعد المتابعة', f: r => `<span class="${r.next_follow_up < t ? 'badge b-bad' : ''}">${esc(r.next_follow_up)}</span>` },
+      { t: 'المسؤول', f: r => esc(staffName(r.owner_id)) }
+    ], csDue, r => '#/consult/' + r.id)}` : ''}
     <h2>المتابعات القادمة (خلال 7 أيام) — ${upcoming.length}</h2>
     ${table([
       { t: 'العميل', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
@@ -3149,6 +3167,7 @@ async function viewUsers(main) {
       { t: 'الاسم', f: r => esc(r.full_name) }, { t: 'البريد', f: r => `<span dir="ltr">${esc(r.email)}</span>` },
       { t: 'الدور', f: r => esc(L.role[r.role]) },
       { t: 'الحالة', f: r => r.active ? '<span class="badge b-ok">مفعّل</span>' : '<span class="badge b-bad">موقوف</span>' },
+      { t: 'الاستشارات', f: r => r.role === 'admin' || r.can_consult ? '✓' : '' },
       { t: '', f: r => `<button class="btn sm" data-edit="${r.id}">تعديل</button>` }
     ], S.staff)}`;
   $$('[data-edit]', main).forEach(b => b.onclick = () => {
@@ -3157,7 +3176,8 @@ async function viewUsers(main) {
       <label>الاسم<input name="full_name" required value="${esc(u.full_name)}"></label>
       <label>الهاتف<input name="phone" dir="ltr" value="${esc(u.phone)}"></label>
       <label>الدور<select name="role">${opts(L.role, u.role)}</select></label>
-      <label class="chk"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> الحساب مفعّل</label>`,
+      <label class="chk"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> الحساب مفعّل</label>
+      <label class="chk"><input type="checkbox" name="can_consult" ${u.can_consult ? 'checked' : ''}> يرى قسم الاستشارات للشركات</label>`,
     async f => {
       if (u.id === S.me.id && (f.role !== 'admin' || !f.active)) { toast('لا يمكنك إزالة صلاحية الإدارة عن نفسك', true); return false; }
       const { error } = await sb.from('profiles').update(f).eq('id', u.id);
@@ -3203,6 +3223,403 @@ async function viewSettings(main) {
     if (fail(error)) return;
     await loadShared(); toast('تم الحفظ');
   });
+}
+
+/* =====================================================================
+   قسم الاستشارات للشركات — OSIA International Consultancy
+   مبني على خطة تأسيس قطاع الاستشارات (القسم 11: CRM وتأهيل العملاء)
+   يُحمَّل بعد app.js ويستخدم دواله المشتركة.
+   ===================================================================== */
+const canConsult = () => S.me && S.me.active !== false && (S.me.role === 'admin' || S.me.can_consult);
+
+const CS = {
+  sector: {
+    labs: 'المختبرات الطبية والتخصصية', pharma: 'الصناعات الدوائية', healthcare: 'المستشفيات والرعاية الصحية',
+    early_childhood: 'الحضانات والروضات والمونتيسوري', schools: 'التعليم والمدارس', special_ed: 'التربية الخاصة والتأهيل',
+    quality: 'الجودة والتطوير المؤسسي', food_cosmetic: 'الغذاء والتجميل', other: 'أخرى'
+  },
+  status: {
+    new: 'جديد', verified: 'متحقق', qualified: 'مؤهل', first_contact: 'تواصل أول', interested: 'مهتم',
+    meeting: 'اجتماع محجوز', proposal: 'تقييم / عرض سعر', negotiation: 'تفاوض', contract: 'عقد', delivery: 'تنفيذ',
+    renewal: 'متابعة / تجديد', not_fit: 'غير مناسب', no_reply: 'لم يرد', postponed: 'مؤجل', do_not_contact: 'لا يريد التواصل'
+  },
+  contract: { diagnostic: 'تقييم تشخيصي مدفوع', project: 'مشروع', retainer: 'دعم شهري (Retainer)', hourly: 'استشارة بالساعة', training: 'تدريب مؤسسي' },
+  channel: { email: 'بريد إلكتروني', phone: 'هاتف', whatsapp: 'واتساب', linkedin: 'لينكدإن', meeting: 'اجتماع', other: 'أخرى' },
+  closed: ['not_fit', 'do_not_contact'],
+  // ترتيب مسار البيع لحساب مؤشرات أول 90 يومًا
+  flow: ['new', 'verified', 'qualified', 'first_contact', 'interested', 'meeting', 'proposal', 'negotiation', 'contract', 'delivery', 'renewal'],
+  products: {
+    labs: ['Laboratory Health Check', 'ISO Readiness Program', 'Laboratory Startup', 'Mock Assessment', 'دعم الجودة الشهري', 'تدريب مؤسسي متخصص'],
+    pharma: ['GMP Readiness Assessment', 'Pharma Quality System Package', 'PV System Setup & Maintenance', 'Regulatory Intelligence', 'In-house Training'],
+    healthcare: ['Hospital Quality Health Check', 'Infection Control Development', 'Patient Safety Improvement', 'In-house Staff Development', 'Monthly Quality Support'],
+    early_childhood: ['Nursery Startup Package', 'Kindergarten Development', 'Montessori Setup/Transformation', 'Curriculum Design', 'Teacher Training and Mentoring', 'Monthly Educational Quality Support'],
+    schools: ['بناء المناهج', 'School Improvement Plan', 'Teachers Training Academy', 'Academic Quality Audit', 'EdTech Readiness', 'سياسات التعليم والدمج'],
+    special_ed: ['Special Education Center Startup', 'Center Quality Assessment', 'IEP System Development', 'Early Intervention Service Design', 'Inclusion Readiness', 'Staff Competency Development', 'Monthly Supervision & Quality Support'],
+    quality: ['بناء نظام إدارة الجودة', 'التدقيق الداخلي', 'Institutional Development', 'Corporate Training'],
+    food_cosmetic: ['تقييم نظام الجودة', 'HACCP / ISO 22000', 'GMP للتجميل', 'تدريب الكادر'],
+    other: []
+  },
+  roles: {
+    labs: 'Lab Director، Quality Manager، Operations Manager، Owner',
+    pharma: 'QA Head، Site Head، RA/PV Manager، HR/L&D، GM',
+    healthcare: 'Quality Director، IPC Head، Hospital Administration، HR',
+    early_childhood: 'Owner، Principal، Nursery Manager، Academic Director',
+    schools: 'Owner، Principal، Academic Director',
+    special_ed: 'Center Owner، Director، Clinical/Educational Supervisor',
+    quality: 'GM، Quality Manager، HR', food_cosmetic: 'Plant Manager، QA Head، Owner', other: '—'
+  },
+  // رسائل أولى (من الخطة) — {org} اسم المؤسسة
+  msg: {
+    labs: 'مرحبًا، نتواصل معكم من قسم الاستشارات الدولية في OSIA. نعمل على تقييم وتطوير أنظمة جودة المختبرات ودعم جاهزيتها للاعتماد. يسعدنا مشاركة قائمة تقييم أولية تساعد فريق الجودة على ترتيب أولوياته، وإن كان مناسبًا ننسق لقاءً تعريفيًا قصيرًا مع مدير المختبر أو مسؤول الجودة.',
+    early_childhood: 'مرحبًا، نقدم في OSIA خدمات تأسيس وتطوير الحضانات والروضات، وتصميم المناهج والبيئات التعليمية وتدريب الكادر. لدينا إطار أولي يساعد الإدارة على تقييم احتياجات التطوير، ويسعدنا إرساله أو ترتيب لقاء للتعرف على احتياجات المؤسسة.',
+    pharma: 'مرحبًا، نتواصل معكم من قسم الاستشارات الدولية في OSIA. ندعم المصانع وشركات الأدوية في الجاهزية لـ GMP وبناء أنظمة الجودة واليقظة الدوائية. يسعدنا مشاركة أداة تقييم ذاتي أولية لفريق الجودة، وإن كان مناسبًا ننسق لقاءً تعريفيًا قصيرًا مع مسؤول ضمان الجودة.',
+    healthcare: 'مرحبًا، نتواصل معكم من قسم الاستشارات في OSIA. ندعم المستشفيات والمراكز الصحية في تطوير الجودة وسلامة المرضى ومكافحة العدوى بمخرجات قابلة للمتابعة. يسعدنا مشاركة أداة تقييم أولية، أو ترتيب لقاء قصير مع مسؤول الجودة.',
+    schools: 'مرحبًا، نقدم في OSIA خدمات بناء المناهج وتطوير الأداء المدرسي وتدريب المعلمين. لدينا أداة فحص أولية لجودة المنهج والمدرسة، ويسعدنا إرسالها أو ترتيب لقاء للتعرف على احتياجاتكم.',
+    special_ed: 'مرحبًا، نقدم في OSIA خدمات تأسيس وتطوير مراكز التربية الخاصة والتدخل المبكر وأنظمة الخطط الفردية IEP. لدينا قائمة تأسيس وجودة أولية، ويسعدنا إرسالها أو ترتيب لقاء قصير مع إدارة المركز.',
+    quality: 'مرحبًا، نتواصل معكم من قسم الاستشارات في OSIA. ندعم المؤسسات في بناء أنظمة الجودة والأدوار والمؤشرات الواضحة. يسعدنا ترتيب لقاء تعريفي قصير للتعرف على احتياجاتكم.',
+    food_cosmetic: 'مرحبًا، نتواصل معكم من قسم الاستشارات في OSIA. ندعم مصانع الغذاء والتجميل في تقييم أنظمة الجودة وسلامة الغذاء وتدريب الكادر. يسعدنا ترتيب لقاء تعريفي قصير.',
+    other: 'مرحبًا، نتواصل معكم من قسم الاستشارات في OSIA. يسعدنا ترتيب لقاء تعريفي قصير للتعرف على احتياجات مؤسستكم.'
+  },
+  // مصادر الداتا الرسمية (القسم 9 من الخطة) — روابط بحث للوصول للدليل الرسمي
+  sources: [
+    { c: 'الأردن', n: 'JAPM — دليل أعضاء اتحاد منتجي الأدوية', s: 'pharma', q: 'JAPM Jordanian Association of Pharmaceutical Manufacturers members' },
+    { c: 'الأردن', n: 'JAS-AU — دليل الجهات المعتمدة (مختبرات طبية، فحص، معايرة)', s: 'labs', q: 'JAS-AU Jordan accreditation accredited laboratories directory' },
+    { c: 'الأردن', n: 'HCAC — المؤسسات المعتمدة (مستشفيات ومختبرات)', s: 'healthcare', q: 'HCAC Jordan accredited organizations list' },
+    { c: 'الأردن', n: 'وزارة التربية والتعليم — بيانات المدارس الخاصة', s: 'schools', q: 'وزارة التربية والتعليم الأردن المدارس الخاصة استعلام' },
+    { c: 'الأردن', n: 'بوابة البيانات المفتوحة — بيانات المدارس (قديم 2018، للتحقق فقط)', s: 'schools', q: 'Jordan open data portal schools dataset' },
+    { c: 'الأردن', n: 'المجلس الأعلى لحقوق الأشخاص ذوي الإعاقة — خارطة الجهات', s: 'special_ed', q: 'المجلس الأعلى لحقوق الأشخاص ذوي الإعاقة خارطة الجهات' },
+    { c: 'السعودية', n: 'SFDA — قائمة المنشآت المرخصة', s: 'pharma', q: 'SFDA licensed establishments list' },
+    { c: 'السعودية', n: 'SAAC — الجهات المعتمدة', s: 'labs', q: 'SAAC Saudi accreditation center accredited bodies' },
+    { c: 'الإمارات', n: 'EIAC — دليل الاعتماد', s: 'labs', q: 'EIAC accreditation directory UAE' },
+    { c: 'الإمارات', n: 'KHDA — مراكز الطفولة المبكرة في دبي', s: 'early_childhood', q: 'KHDA early childhood centres Dubai directory' },
+    { c: 'الإمارات', n: 'KHDA — دليل المدارس في دبي', s: 'schools', q: 'KHDA Dubai schools directory' },
+    { c: 'الإمارات', n: 'DHA — سجل المنشآت الطبية في دبي', s: 'healthcare', q: 'DHA Sheryan medical facilities directory Dubai' },
+    { c: 'مصر', n: 'EDA — البحث في تراخيص المنشآت', s: 'pharma', q: 'هيئة الدواء المصرية البحث عن المنشآت المرخصة' }
+  ],
+  // البحث المنظم (القسم 10-أ)
+  searches: {
+    labs: ['Medical Laboratory', 'IVF Center', 'مختبر طبي', 'توسع مختبر'],
+    pharma: ['Pharmaceutical Manufacturer', 'مصنع أدوية جديد', 'Quality Manager vacancy pharma'],
+    healthcare: ['Hospital', 'Day Surgery Center', 'مستشفى خاص'],
+    early_childhood: ['Montessori Nursery', 'تأسيس حضانة', 'روضة أطفال'],
+    schools: ['International School', 'مدرسة خاصة جديدة'],
+    special_ed: ['Special Education Center', 'Autism Center', 'افتتاح مركز تأهيل'],
+    quality: ['ISO 9001 consultancy need', 'Quality Manager vacancy'],
+    food_cosmetic: ['Food Factory', 'Cosmetics Manufacturer', 'مصنع أغذية'], other: []
+  }
+};
+const csSector = k => CS.sector[k] || k || '—';
+const csDomain = u => (u || '').toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split(/[\/?#]/)[0].trim();
+const csKey = r => (String(r.name || '').trim().toLowerCase().replace(/\s+/g, ' ') + '|' + String(r.country || '').trim().toLowerCase());
+const csGrade = g => g ? `<span class="badge ${g === 'A' ? 'b-ok' : g === 'B' ? 'b-orange' : ''}">${g}</span>` : '—';
+const csNoAccess = main => { main.innerHTML = '<div class="warn">قسم الاستشارات متاح للإدارة ولمن تُفعَّل له صلاحية الاستشارات من صفحة الموظفين.</div>'; };
+const csStage = s => CS.flow.indexOf(s);
+
+function consultForm(acc = {}, after) {
+  const isNew = !acc.id;
+  const prodList = Object.values(CS.products).flat();
+  modal(isNew ? 'مؤسسة جديدة' : 'تعديل بيانات المؤسسة', `
+    <label>اسم المؤسسة *<input name="name" required value="${esc(acc.name)}"></label>
+    <label>القطاع<select name="sector">${opts(CS.sector, acc.sector || 'labs')}</select></label>
+    <label>نوع المؤسسة<input name="org_type" placeholder="مختبر خاص، مصنع، روضة…" value="${esc(acc.org_type)}"></label>
+    <label>الدولة<input name="country" value="${esc(acc.country || 'الأردن')}"></label>
+    <label>المدينة<input name="city" value="${esc(acc.city)}"></label>
+    <label>الموقع الرسمي<input name="website" dir="ltr" placeholder="https://" value="${esc(acc.website)}"></label>
+    <label>رقم العمل العام<input name="phone" dir="ltr" value="${esc(acc.phone)}"></label>
+    <label>البريد المؤسسي<input name="email" type="email" dir="ltr" value="${esc(acc.email)}"></label>
+    <label>المسؤول / القسم (المنشور مهنيًا)<input name="contact_name" value="${esc(acc.contact_name)}"></label>
+    <label>المسمى الوظيفي<input name="contact_title" list="csRoles" value="${esc(acc.contact_title)}"></label>
+    <label>مصدر البيانات<input name="source" placeholder="JAS-AU، خرائط Google، موقع المؤسسة…" value="${esc(acc.source)}"></label>
+    <label>رابط المصدر<input name="source_url" dir="ltr" value="${esc(acc.source_url)}"></label>
+    <label>تاريخ التحقق<input type="date" name="verified_at" value="${esc(acc.verified_at || '')}"></label>
+    <label>المنتج المناسب<input name="product" list="csProducts" value="${esc(acc.product)}"></label>
+    <label class="full">إشارة الحاجة<input name="need_signal" placeholder="توسع، مشروع معلن، وظيفة Quality Manager شاغرة…" value="${esc(acc.need_signal)}"></label>
+    <label>المسؤول الداخلي<select name="owner_id">${staffOpts(acc.owner_id || S.me.id)}</select></label>
+    <label>موعد المتابعة<input type="date" name="next_follow_up" value="${esc(acc.next_follow_up || '')}"></label>
+    <label class="full">ملاحظات<textarea name="notes">${esc(acc.notes)}</textarea></label>
+    <datalist id="csProducts">${prodList.map(p => `<option value="${esc(p)}">`).join('')}</datalist>
+    <datalist id="csRoles">${[...new Set(Object.values(CS.roles).join('،').split('،').map(x => x.trim()).filter(x => x && x !== '—'))].map(p => `<option value="${esc(p)}">`).join('')}</datalist>`,
+  async f => {
+    if (f.website && !/^https?:\/\//i.test(f.website)) f.website = 'https://' + f.website;
+    if (isNew) {
+      const dom = csDomain(f.website);
+      const { data: ex } = await sb.from('consult_accounts').select('id,name,country,website').ilike('name', f.name).limit(20);
+      const dup = (ex || []).find(r => csKey(r) === csKey(f) || (dom && csDomain(r.website) === dom));
+      let dup2 = null;
+      if (!dup && dom) { const { data } = await sb.from('consult_accounts').select('id,name').ilike('website', `%${dom}%`).limit(1); dup2 = (data || [])[0]; }
+      const d = dup || dup2;
+      if (d && !confirm(`هذه المؤسسة موجودة مسبقًا: «${d.name}». هل تريد إضافتها مرة أخرى؟`)) return false;
+      if (f.verified_at) f.status = 'verified';
+      const { data, error } = await sb.from('consult_accounts').insert(f).select('id').single();
+      if (fail(error)) return false;
+      toast('تمت إضافة المؤسسة');
+      location.hash = '#/consult/' + data.id;
+    } else {
+      f.updated_at = new Date().toISOString();
+      const { error } = await sb.from('consult_accounts').update(f).eq('id', acc.id);
+      if (fail(error)) return false;
+      toast('تم الحفظ');
+      after ? after() : route();
+    }
+  });
+}
+
+async function viewConsult(main) {
+  if (!canConsult()) return csNoAccess(main);
+  const F = JSON.parse(sessionStorage.getItem('csFilters') || '{}');
+  const { data: all, error } = await sb.from('consult_accounts')
+    .select('id,code,name,country,city,sector,org_type,website,phone,email,contact_name,contact_title,source,source_url,verified_at,product,need_signal,score,grade,status,contract_type,deal_value_usd,last_contact_at,next_follow_up,owner_id,notes,created_at')
+    .order('created_at', { ascending: false }).limit(5000);
+  if (fail(error)) return;
+  const rows0 = all || [];
+  const t = today();
+  const reached = s => rows0.filter(r => csStage(r.status) >= csStage(s)).length;
+  const kp = [
+    ['مؤسسات متحققة', reached('verified'), 300], ['فرص مؤهلة', reached('qualified'), 100],
+    ['اجتماعات', reached('meeting'), 20], ['عروض فنية ومالية', reached('proposal'), 8], ['عقود / تقييمات مدفوعة', reached('contract'), 2]
+  ];
+  const due = rows0.filter(r => r.next_follow_up && r.next_follow_up <= t && !CS.closed.includes(r.status)).length;
+  const countries = [...new Set(rows0.map(r => r.country).filter(Boolean))].sort();
+  main.innerHTML = `<div class="head"><h1>🏢 الاستشارات — المؤسسات</h1>
+    <div class="actions"><a class="btn" href="#/consult/sources">📚 مصادر الداتا</a><button class="btn" id="tpl">⬇️ نموذج Excel</button><button class="btn" id="imp">⬆️ استيراد Excel</button><button class="btn" id="csv">تصدير</button><button class="btn primary" id="add">+ مؤسسة</button></div></div>
+    <h3 class="muted" style="margin:6px 0">مؤشرات أول 90 يومًا (مستهدفات تجريبية من الخطة)</h3>
+    <div class="grid k4">${kp.map(([l, n, g]) => `<div class="kpi"><div class="n">${n} <small class="muted">/ ${g}</small></div><div class="l">${l}</div><div class="bar"><span class="${n >= g ? 'full' : ''}" style="width:${Math.min(100, Math.round(100 * n / g))}%"></span></div></div>`).join('')}
+      <div class="kpi ${due ? 'red' : ''}"><div class="n">${due}</div><div class="l">متابعات مستحقة اليوم</div></div></div>
+    <div class="filters">
+      <input id="q" placeholder="بحث بالاسم أو الموقع أو الرقم" value="${esc(F.q)}">
+      <select id="fs">${opts(CS.sector, F.sector, 'كل القطاعات')}</select>
+      <select id="fc"><option value="">كل الدول</option>${countries.map(c => `<option ${c === F.country ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+      <select id="fst">${opts(CS.status, F.status, 'كل الحالات')}<option value="open" ${F.status === 'open' ? 'selected' : ''}>المفتوحة فقط</option></select>
+      <select id="fg"><option value="">كل التقييمات</option>${['A', 'B', 'C'].map(g => `<option ${g === F.grade ? 'selected' : ''}>${g}</option>`).join('')}</select>
+      <select id="fo">${staffOpts(F.owner, 'كل المسؤولين')}</select>
+      <label class="chk"><input type="checkbox" id="fdue" ${F.due ? 'checked' : ''}> مستحقة المتابعة</label>
+    </div><div id="list"></div>`;
+  let rows = [];
+  const draw = () => {
+    const f = { q: $('#q').value.trim().toLowerCase(), sector: $('#fs').value, country: $('#fc').value, status: $('#fst').value, grade: $('#fg').value, owner: $('#fo').value, due: $('#fdue').checked };
+    sessionStorage.setItem('csFilters', JSON.stringify(f));
+    rows = rows0.filter(r => (!f.sector || r.sector === f.sector) && (!f.country || r.country === f.country) &&
+      (!f.status || (f.status === 'open' ? !CS.closed.includes(r.status) && r.status !== 'postponed' : r.status === f.status)) &&
+      (!f.grade || r.grade === f.grade) && (!f.owner || r.owner_id === f.owner) &&
+      (!f.due || (r.next_follow_up && r.next_follow_up <= t && !CS.closed.includes(r.status))) &&
+      (!f.q || [r.name, r.website, r.phone, r.email, r.code, r.city].join(' ').toLowerCase().includes(f.q)));
+    $('#list').innerHTML = `<p class="muted">عدد النتائج: ${rows.length}</p>` + table([
+      { t: 'المؤسسة', f: r => `<a href="#/consult/${r.id}">${esc(r.name)}</a><br><span class="muted">${esc(r.code)}${r.org_type ? ' — ' + esc(r.org_type) : ''}</span>` },
+      { t: 'القطاع', f: r => esc(csSector(r.sector)) },
+      { t: 'الدولة', f: r => esc([r.country, r.city].filter(Boolean).join(' — ') || '—') },
+      { t: 'التقييم', f: r => csGrade(r.grade) + ` <span class="muted">${r.score}/10</span>` },
+      { t: 'الحالة', f: r => badge(CS.status, r.status) },
+      { t: 'المنتج المناسب', f: r => esc(r.product || '—') },
+      { t: 'المتابعة', f: r => r.next_follow_up ? `<span class="${r.next_follow_up < t && !CS.closed.includes(r.status) ? 'badge b-bad' : ''}">${esc(r.next_follow_up)}</span>` : '—' },
+      { t: 'المسؤول', f: r => esc(staffName(r.owner_id)) }
+    ], rows, r => '#/consult/' + r.id);
+    bindRowLinks($('#list'));
+  };
+  $('#q').addEventListener('input', draw);
+  $$('.filters select, #fdue', main).forEach(el => el.addEventListener('change', draw));
+  $('#add').onclick = () => consultForm();
+  $('#tpl').onclick = () => csvDownload('OSIA-consult-template.csv', CS_IMPORT_COLS.map(c => c[0]), [
+    ['مختبر المثال الطبي', 'الأردن', 'عمّان', 'المختبرات الطبية والتخصصية', 'مختبر خاص', 'https://example.com', '+96260000000', 'info@example.com', 'قسم الجودة', 'Quality Manager', 'JAS-AU', 'https://…', 'ISO Readiness Program', 'توسع بفرع جديد', '']
+  ]);
+  $('#imp').onclick = () => consultImport(rows0);
+  $('#csv').onclick = () => csvDownload(`osia-consult-${t}.csv`,
+    ['الرمز', ...CS_IMPORT_COLS.map(c => c[0]), 'التقييم', 'النقاط', 'الحالة', 'نوع التعاقد', 'القيمة $', 'تاريخ التحقق', 'آخر تواصل', 'المتابعة القادمة', 'المسؤول'],
+    rows.map(r => [r.code, ...CS_IMPORT_COLS.map(c => c[1] === 'sector' ? csSector(r.sector) : r[c[1]]), r.grade, r.score, CS.status[r.status], CS.contract[r.contract_type] || '', r.deal_value_usd, r.verified_at, fdt(r.last_contact_at), r.next_follow_up, staffName(r.owner_id)]));
+  draw();
+}
+
+// أعمدة الاستيراد: [عنوان عربي، الحقل، أسماء بديلة]
+const CS_IMPORT_COLS = [
+  ['اسم المؤسسة', 'name', ['name', 'organization', 'company', 'الاسم', 'المؤسسة', 'الشركة']],
+  ['الدولة', 'country', ['country', 'البلد']],
+  ['المدينة', 'city', ['city']],
+  ['القطاع', 'sector', ['sector']],
+  ['نوع المؤسسة', 'org_type', ['type', 'org type', 'النوع']],
+  ['الموقع الرسمي', 'website', ['website', 'site', 'url', 'الموقع']],
+  ['رقم العمل', 'phone', ['phone', 'tel', 'الهاتف', 'رقم الهاتف']],
+  ['البريد المؤسسي', 'email', ['email', 'e-mail', 'البريد', 'الايميل', 'الإيميل']],
+  ['المسؤول / القسم', 'contact_name', ['contact', 'contact name', 'المسؤول']],
+  ['المسمى الوظيفي', 'contact_title', ['title', 'job title', 'المسمى']],
+  ['المصدر', 'source', ['source', 'مصدر البيانات']],
+  ['رابط المصدر', 'source_url', ['source url', 'source link']],
+  ['المنتج المناسب', 'product', ['product', 'المنتج', 'الخدمة']],
+  ['إشارة الحاجة', 'need_signal', ['need', 'signal', 'الحاجة']],
+  ['ملاحظات', 'notes', ['notes', 'note', 'ملاحظة']]
+];
+const csNorm = s => String(s || '').trim().toLowerCase().replace(/[إأآ]/g, 'ا').replace(/ة/g, 'ه').replace(/[^\p{L}\p{N} ]/gu, '').replace(/\s+/g, ' ');
+
+function consultImport(existing) {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.xlsx,.xls,.csv';
+  inp.onchange = async () => {
+    const file = inp.files[0]; if (!file) return;
+    toast('جارٍ قراءة الملف…');
+    try { await loadScript('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'); }
+    catch { toast('تعذر تحميل قارئ Excel', true); return; }
+    const wb = window.XLSX.read(await file.arrayBuffer(), { type: 'array' });
+    const raw = window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
+    if (!raw.length) { toast('الملف فارغ', true); return; }
+    // ربط عناوين الأعمدة بالحقول
+    const heads = Object.keys(raw[0]);
+    const map = {};
+    heads.forEach(h => {
+      const n = csNorm(h);
+      const c = CS_IMPORT_COLS.find(([ar, key, alts]) => csNorm(ar) === n || key === n || alts.some(a => csNorm(a) === n));
+      if (c && !Object.values(map).includes(c[1])) map[h] = c[1];
+    });
+    if (!Object.values(map).includes('name')) { toast('لم أجد عمود «اسم المؤسسة» في الملف. نزّل النموذج واستخدم نفس العناوين.', true); return; }
+    const secByLabel = {}; Object.entries(CS.sector).forEach(([k, v]) => { secByLabel[csNorm(v)] = k; secByLabel[k] = k; });
+    const keys = new Set(existing.map(csKey)), doms = new Set(existing.map(r => csDomain(r.website)).filter(Boolean));
+    const add = [], dups = [];
+    raw.forEach(r => {
+      const o = {};
+      Object.entries(map).forEach(([h, k]) => { const v = String(r[h] ?? '').trim(); if (v) o[k] = v; });
+      if (!o.name) return;
+      if (o.sector) { const n = csNorm(o.sector); o.sector = secByLabel[n] || Object.entries(secByLabel).find(([l]) => l && n && (l.includes(n) || n.includes(l)))?.[1] || 'other'; }
+      if (o.website && !/^https?:\/\//i.test(o.website)) o.website = 'https://' + o.website;
+      const d = csDomain(o.website);
+      if (keys.has(csKey(o)) || (d && doms.has(d))) { dups.push(o.name); return; }
+      keys.add(csKey(o)); if (d) doms.add(d);
+      o.owner_id = S.me.id;
+      add.push(o);
+    });
+    const unmapped = heads.filter(h => !map[h]);
+    if (!confirm(`الملف فيه ${raw.length} صفًا:\n• ${add.length} مؤسسة جديدة ستُضاف\n• ${dups.length} مكررة ستُتجاهل${unmapped.length ? `\n• أعمدة غير معروفة تُتجاهل: ${unmapped.join('، ')}` : ''}\n\nمتابعة؟`)) return;
+    let done = 0;
+    for (let i = 0; i < add.length; i += 200) {
+      const { error } = await sb.from('consult_accounts').insert(add.slice(i, i + 200));
+      if (fail(error)) break;
+      done += Math.min(200, add.length - i);
+    }
+    toast(`تم استيراد ${done} مؤسسة`);
+    route();
+  };
+  inp.click();
+}
+
+async function viewConsultAccount(main, id) {
+  if (!canConsult()) return csNoAccess(main);
+  const [{ data: a, error }, { data: acts }] = await Promise.all([
+    sb.from('consult_accounts').select('*').eq('id', id).single(),
+    sb.from('consult_activities').select('*').eq('account_id', id).order('created_at', { ascending: false })
+  ]);
+  if (fail(error)) return;
+  const dnc = a.status === 'do_not_contact';
+  const msg = (CS.msg[a.sector] || CS.msg.other);
+  const phoneDigits = String(a.phone || '').replace(/[^\d]/g, '');
+  const scoreSel = (name, max, v) => `<select data-score="${name}">${Array.from({ length: max + 1 }, (_, i) => `<option ${i === v ? 'selected' : ''}>${i}</option>`).join('')}</select>`;
+  main.innerHTML = `<div class="head"><h1>${esc(a.name)} ${badge(CS.status, a.status)} ${csGrade(a.grade)}</h1>
+    <div class="actions"><a class="btn" href="#/consult">← المؤسسات</a><button class="btn" id="edit">تعديل</button>${isAdmin() ? '<button class="btn danger" id="del">حذف</button>' : ''}</div></div>
+    ${dnc ? '<div class="warn"><b>لا يريد التواصل.</b> احترم الطلب: لا رسائل ولا اتصالات.</div>' : ''}
+  <div class="grid c2">
+    <div class="card"><dl class="dl">
+      <dt>الرمز</dt><dd>${esc(a.code)}</dd>
+      <dt>القطاع</dt><dd>${esc(csSector(a.sector))}${a.org_type ? ' — ' + esc(a.org_type) : ''}</dd>
+      <dt>الدولة / المدينة</dt><dd>${esc([a.country, a.city].filter(Boolean).join(' — ') || '—')}</dd>
+      <dt>الموقع</dt><dd>${a.website ? `<a href="${esc(a.website)}" target="_blank" rel="noopener" dir="ltr">${esc(csDomain(a.website))}</a>` : '—'}</dd>
+      <dt>رقم العمل</dt><dd dir="ltr" style="text-align:right">${esc(a.phone || '—')}</dd>
+      <dt>البريد</dt><dd dir="ltr" style="text-align:right">${esc(a.email || '—')}</dd>
+      <dt>المسؤول</dt><dd>${esc([a.contact_name, a.contact_title].filter(Boolean).join(' — ') || '—')}<br><span class="muted">أصحاب القرار عادة: ${esc(CS.roles[a.sector] || '—')}</span></dd>
+      <dt>المصدر</dt><dd>${esc(a.source || '—')} ${a.source_url ? `<a href="${esc(a.source_url)}" target="_blank" rel="noopener">رابط</a>` : ''} ${a.verified_at ? `<span class="badge b-ok">تحقق ${esc(a.verified_at)}</span>` : '<span class="badge b-orange">لم يُتحقق</span>'}</dd>
+      <dt>المنتج المناسب</dt><dd>${esc(a.product || '—')}</dd>
+      <dt>إشارة الحاجة</dt><dd>${esc(a.need_signal || '—')}</dd>
+      <dt>التعاقد</dt><dd>${esc(CS.contract[a.contract_type] || '—')}${a.deal_value_usd ? ' — ' + money(a.deal_value_usd) : ''}</dd>
+      <dt>المسؤول الداخلي</dt><dd>${esc(staffName(a.owner_id))}</dd>
+      <dt>آخر تواصل</dt><dd>${esc(fdt(a.last_contact_at))}</dd>
+      <dt>المتابعة القادمة</dt><dd>${esc(a.next_follow_up || '—')}</dd>
+      <dt>ملاحظات</dt><dd style="white-space:pre-wrap">${esc(a.notes || '—')}</dd></dl>
+    </div>
+    <div>
+      <div class="card"><h3>تقييم الفرصة: ${a.score}/10 ${csGrade(a.grade)}</h3>
+        <div class="f" style="grid-template-columns:1fr 1fr">
+          <label>ملاءمة القطاع والخدمة (0–3)${scoreSel('score_fit', 3, a.score_fit)}</label>
+          <label>إشارة احتياج حقيقية (0–3)${scoreSel('score_need', 3, a.score_need)}</label>
+          <label>الوصول عبر قناة مؤسسية (0–2)${scoreSel('score_access', 2, a.score_access)}</label>
+          <label>جاهزية واهتمام بعد التواصل (0–2)${scoreSel('score_interest', 2, a.score_interest)}</label>
+        </div><p class="muted">8–10 = A، 5–7 = B، 0–4 = C. لا تُقيّم حالة منشأة تنظيمية دون أدلة.</p></div>
+      <div class="card"><h3>تسجيل تواصل / تحديث</h3>
+        <form class="f" id="actForm">
+          <label>القناة<select name="channel">${opts(CS.channel, 'email')}</select></label>
+          <label>الحالة بعده<select name="new_status">${opts(CS.status, a.status === 'new' || a.status === 'verified' || a.status === 'qualified' ? 'first_contact' : a.status)}</select></label>
+          <label>المتابعة القادمة<input type="date" name="next_follow_up" value="${esc(addDays(today(), 6))}"></label>
+          <label>نوع التعاقد<select name="contract_type">${opts(CS.contract, a.contract_type, '—')}</select></label>
+          <label>قيمة العرض/العقد $<input type="number" step="any" name="deal_value_usd" value="${esc(a.deal_value_usd ?? '')}"></label>
+          <label class="full">ماذا حدث؟<input name="result" placeholder="أُرسلت قائمة التقييم، طلبوا لقاء الأسبوع القادم…"></label>
+          <label class="full">ملاحظات<textarea name="notes"></textarea></label>
+          <div class="full"><button class="btn primary">حفظ</button></div>
+        </form><p class="muted">القاعدة: رسالة واحدة مخصصة ثم متابعة محدودة خلال 5–7 أيام عمل، والتوقف فور الرفض.</p></div>
+    </div>
+  </div>
+  ${dnc ? '' : `<div class="card"><h3>الرسالة الأولى (${esc(csSector(a.sector))})</h3>
+    <p style="white-space:pre-wrap" id="msgTxt">${esc(msg)}</p>
+    <div class="actions"><button class="btn" id="cpy">📋 نسخ</button>
+      ${a.email ? `<a class="btn" href="mailto:${esc(a.email)}?subject=${encodeURIComponent('OSIA International Consultancy')}&body=${encodeURIComponent(msg)}">✉️ بريد</a>` : ''}
+      ${phoneDigits ? `<a class="btn green" target="_blank" rel="noopener" href="https://wa.me/${phoneDigits}?text=${encodeURIComponent(msg)}">واتساب</a>` : ''}</div></div>`}
+  <h2>سجل التواصل (${(acts || []).length})</h2>
+  ${table([
+    { t: 'التاريخ', f: r => esc(fdt(r.created_at)) },
+    { t: 'القناة', f: r => esc(CS.channel[r.channel] || r.channel) },
+    { t: 'ماذا حدث', f: r => esc(r.result || '') + (r.notes ? `<br><span class="muted">${esc(r.notes)}</span>` : '') },
+    { t: 'الحالة', f: r => r.new_status ? badge(CS.status, r.new_status) : '—' },
+    { t: 'المتابعة', f: r => esc(r.next_follow_up || '—') },
+    { t: 'بواسطة', f: r => esc(staffName(r.by_id)) }
+  ], acts || [])}`;
+  $('#edit').onclick = () => consultForm(a);
+  if ($('#del')) $('#del').onclick = async () => {
+    if (!confirm(`حذف «${a.name}» وكل سجل التواصل معها؟`)) return;
+    const { error: e } = await sb.from('consult_accounts').delete().eq('id', id);
+    if (fail(e)) return;
+    toast('تم الحذف'); location.hash = '#/consult';
+  };
+  $$('[data-score]', main).forEach(s => s.onchange = async () => {
+    const { error: e } = await sb.from('consult_accounts').update({ [s.dataset.score]: Number(s.value), updated_at: new Date().toISOString() }).eq('id', id);
+    if (!fail(e)) route();
+  });
+  if ($('#cpy')) $('#cpy').onclick = async () => { try { await navigator.clipboard.writeText(msg); toast('تم النسخ'); } catch { toast('تعذر النسخ', true); } };
+  $('#actForm').onsubmit = async e => {
+    e.preventDefault();
+    const f = formData(e.target);
+    const ct = f.contract_type, dv = f.deal_value_usd;
+    delete f.contract_type; delete f.deal_value_usd;
+    f.account_id = id;
+    if (f.new_status === a.status) f.new_status = null;
+    const { error: e1 } = await sb.from('consult_activities').insert(f);
+    if (fail(e1)) return;
+    if ((ct || null) !== (a.contract_type || null) || (dv == null ? null : Number(dv)) !== (a.deal_value_usd == null ? null : Number(a.deal_value_usd))) {
+      const { error: e2 } = await sb.from('consult_accounts').update({ contract_type: ct || null, deal_value_usd: dv == null ? null : Number(dv) }).eq('id', id);
+      if (fail(e2)) return;
+    }
+    toast('تم الحفظ'); route();
+  };
+}
+
+function viewConsultSources(main) {
+  if (!canConsult()) return csNoAccess(main);
+  const g = q => 'https://www.google.com/search?q=' + encodeURIComponent(q);
+  const m = q => 'https://www.google.com/maps/search/' + encodeURIComponent(q);
+  main.innerHTML = `<div class="head"><h1>📚 مصادر الداتا المجانية</h1><a class="btn" href="#/consult">← المؤسسات</a></div>
+    <div class="ok-box">الهدف بناء قاعدة مؤسسات موثقة ومصنفة، لا شراء قوائم أرقام. سجّل لكل مؤسسة <b>مصدرها وتاريخ التحقق</b>، واستخدم قنوات العمل العامة فقط. لا أرقام شخصية، ولا أرقام أسر أو أطفال أو مرضى.</div>
+    <h2>1) الأدلة الرسمية</h2>
+    ${table([
+      { t: 'الدولة', f: r => esc(r.c) }, { t: 'الدليل', f: r => esc(r.n) }, { t: 'القطاع', f: r => esc(csSector(r.s)) },
+      { t: '', f: r => `<a class="btn sm" target="_blank" rel="noopener" href="${g(r.q)}">🔎 افتح</a>` }
+    ], CS.sources)}
+    <p class="muted">الدليل يفيد في معرفة السوق والمجال؛ لا نستنتج من غياب جهة عن دليلٍ أنها مخالفة.</p>
+    <h2>2) البحث المنظم في خرائط Google ولينكدإن</h2>
+    <div class="filters"><select id="ss">${opts(CS.sector, 'labs')}</select><input id="city" placeholder="المدينة، مثل: عمّان، الرياض، دبي" value="عمّان"></div>
+    <div id="sq"></div>
+    <p class="muted">خرائط Google: سجّل قنوات العمل العامة يدويًا (الاسم، رقم العمل، الموقع) بعد التحقق من موقع المؤسسة الرسمي، وفق شروط المنصة. لينكدإن: تتبّع صفحات المؤسسات وإعلانات التوظيف والتوسع كإشارة حاجة، دون كشط بيانات شخصية.</p>
+    <h2>3) أصحاب القرار حسب القطاع</h2>
+    ${table([{ t: 'القطاع', f: r => esc(csSector(r[0])) }, { t: 'صاحب القرار الوظيفي', f: r => esc(r[1]) }, { t: 'منتجات مقترحة', f: r => esc((CS.products[r[0]] || []).join('، ')) }],
+      Object.entries(CS.roles).filter(([k]) => k !== 'other'))}`;
+  const drawQ = () => {
+    const s = $('#ss').value, c = $('#city').value.trim();
+    $('#sq').innerHTML = (CS.searches[s] || []).map(q => `<div style="margin:4px 0"><b>${esc(q)}${c ? ' — ' + esc(c) : ''}</b>
+      <a class="btn sm" target="_blank" rel="noopener" href="${m(q + (c ? ' ' + c : ''))}">🗺️ خرائط Google</a>
+      <a class="btn sm" target="_blank" rel="noopener" href="${g(q + (c ? ' ' + c : ''))}">🔎 Google</a>
+      <a class="btn sm" target="_blank" rel="noopener" href="https://www.linkedin.com/search/results/companies/?keywords=${encodeURIComponent(q + (c ? ' ' + c : ''))}">in لينكدإن</a></div>`).join('') || '<p class="muted">لا اقتراحات لهذا القطاع.</p>';
+  };
+  $('#ss').onchange = drawQ; $('#city').oninput = drawQ; drawQ();
 }
 
 sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT') { S.me = null; } });
