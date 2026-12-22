@@ -92,7 +92,7 @@ declare
 begin
   delete from fund_allocations where month = m;
   create temp table if not exists _filled (fund_key text primary key, amt numeric) on commit drop;
-  delete from _filled;
+  delete from _filled where true;
 
   for t in select * from transfers where date_trunc('month', received_at)::date = m order by received_at, created_at loop
     avail := t.net_usd;
