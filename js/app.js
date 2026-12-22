@@ -303,14 +303,15 @@ async function viewToday(main) {
   let fq = sb.from('leads').select('id,full_name,phone,program_id,status,next_follow_up,follow_up_count,owner_id,objection')
     .lte('next_follow_up', t).not('status', 'in', `(${CLOSED.join(',')})`).order('next_follow_up').limit(300);
   let nq = sb.from('leads').select('id,full_name,phone,program_id,source,created_at,owner_id').eq('status', 'new').order('created_at').limit(300);
-  if (scope === 'mine') { fq = fq.eq('owner_id', S.me.id); nq = nq.eq('owner_id', S.me.id); }
+  const who = scope === 'mine' ? S.me.id : scope.startsWith('u:') ? scope.slice(2) : null;
+  if (who) { fq = fq.eq('owner_id', who); nq = nq.eq('owner_id', who); }
   const [fu, nl, bal, unv] = await Promise.all([
     fq, nq,
     sb.from('enrollment_balances').select('*').gt('overdue', 0).not('status', 'in', '(withdrawn,refunded)').order('next_due_date').limit(300),
     canVerify() ? sb.from('payments').select('id,amount,method,paid_at,reference,enrollment_id,enrollments(invoice_no,lead_id,leads(full_name))').eq('verified', false).order('paid_at').limit(100) : Promise.resolve({ data: [] })
   ]);
   let overdue = bal.data || [];
-  if (scope === 'mine') overdue = overdue.filter(r => r.seller_id === S.me.id);
+  if (who) overdue = overdue.filter(r => r.seller_id === who);
   const leadIds = [...new Set(overdue.map(r => r.lead_id))];
   const lm = {};
   if (leadIds.length) {
@@ -321,7 +322,7 @@ async function viewToday(main) {
   const late = follow.filter(r => r.next_follow_up < t);
 
   main.innerHTML = `<div class="head"><h1>مهامي اليوم — ${esc(t)}</h1>
-    <div class="actions"><select id="scope"><option value="mine">مهامي أنا</option><option value="all">كل الفريق</option></select>
+    <div class="actions"><select id="scope"><option value="mine">مهامي أنا</option><option value="all">كل الفريق</option>${S.staff.filter(p => p.active && p.id !== S.me.id && ['sales', 'operations'].includes(p.role)).map(p => `<option value="u:${p.id}">مهام ${esc(p.full_name)}</option>`).join('')}</select>
     ${isAdmin() ? '<button class="btn" id="newInv2">+ فاتورة جديدة</button>' : ''}
     <a class="btn primary" href="#/leads?new=1" id="addLead">+ عميل جديد</a></div></div>
     <div class="grid k4">
