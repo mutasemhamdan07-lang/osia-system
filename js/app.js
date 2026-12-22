@@ -1904,9 +1904,20 @@ async function viewPipeline(main) {
    كل حوالة تُسجَّل مرة واحدة ثم تُربط بدفعات الطلاب (تؤكَّد الدفعة ويصدر السند)
    --------------------------------------------------------------------- */
 const ACC_KIND = { bank: 'بنك', transfer: 'شركة حوالات', paypal: 'PayPal', cash: 'نقدي', other: 'أخرى' };
-const CURR = { USD: 'دولار $', JOD: 'دينار أردني', EUR: 'يورو', SAR: 'ريال سعودي', AED: 'درهم إماراتي', EGP: 'جنيه مصري', OTHER: 'أخرى' };
-const DEF_RATE = { USD: 1, JOD: 1.41, EUR: 1.08, SAR: 0.2667, AED: 0.2723, EGP: 0.02, OTHER: 1 };
-const lastRate = c => c === 'USD' ? 1 : c === 'JOD' ? 1 / jodRate() : (Number(localStorage.getItem('rate_' + c)) || DEF_RATE[c] || 1);
+const CURR = { JOD: 'دينار أردني', USD: 'دولار أمريكي', OMR: 'ريال عماني', AED: 'درهم إماراتي', SAR: 'ريال سعودي', KWD: 'دينار كويتي', QAR: 'ريال قطري', BHD: 'دينار بحريني', IQD: 'دينار عراقي', EUR: 'يورو', GBP: 'جنيه إسترليني', EGP: 'جنيه مصري', LYD: 'دينار ليبي', TRY: 'ليرة تركية', OTHER: 'عملة أخرى' };
+// كم دينار أردني يساوي 1 من العملة (احتياطي إذا لم يتوفر السعر المباشر من الإنترنت)
+const DEF_JOD = { JOD: 1, USD: 0.709, OMR: 1.842, AED: 0.1931, SAR: 0.189, KWD: 2.31, QAR: 0.1948, BHD: 1.886, IQD: 0.000541, EUR: 0.77, GBP: 0.9, EGP: 0.0145, LYD: 0.13, TRY: 0.02, OTHER: 1 };
+let LIVE_JOD = null;
+async function loadLiveRates() {
+  if (LIVE_JOD) return LIVE_JOD;
+  try {
+    const r = await fetch('https://open.er-api.com/v6/latest/JOD').then(x => x.json());
+    if (r && r.rates) { LIVE_JOD = {}; for (const [k, v] of Object.entries(r.rates)) if (v) LIVE_JOD[k] = 1 / v; }
+  } catch (e) { LIVE_JOD = null; }
+  return LIVE_JOD;
+}
+const jodPer = c => c === 'JOD' ? 1 : c === 'USD' ? jodRate() : ((LIVE_JOD && LIVE_JOD[c]) || Number(localStorage.getItem('jodrate_' + c)) || DEF_JOD[c] || 1);
+const lastRate = c => jodPer(c) / jodRate();
 const cur = (n, c) => c === 'USD' ? jodTxt(n) : c === 'JOD' ? jodN(n) : `${Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${c}`;
 const jodN = n => (Math.round(Number(n || 0) * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' د.أ';
 const trState = t => t.kind === 'other' ? 'other' : Number(t.matched_usd) <= 0 ? 'unmatched' : Number(t.matched_usd) + 0.01 < Number(t.amount_usd) ? 'partial' : 'matched';
@@ -1959,7 +1970,7 @@ function transferForm(t, accs, invs) {
     <label>دولة المحوِّل<input name="sender_country" value="${esc(t.sender_country || '')}"></label>
     <label>المبلغ الواصل *<input type="number" step="0.01" min="0.01" name="amount" required value="${esc(t.amount || '')}"></label>
     <label>العملة<select name="currency">${opts(CURR, c0)}</select></label>
-    <label id="rateL">سعر الصرف: 1 من العملة = كم دولار؟<input type="number" step="0.000001" min="0" name="rate_to_usd" value="${esc(t.rate_to_usd || lastRate(c0))}"></label>
+    <label id="rateL">سعر الصرف: 1 من العملة = كم دينار أردني؟<input type="number" step="0.000001" min="0" name="rate_jod" value="${esc(t.rate_to_usd ? Math.round(t.rate_to_usd * jodRate() * 1e6) / 1e6 : jodPer(c0))}"><small class="muted" id="rateSrc"></small></label>
     <label>عمولة الحوالة على الأكاديمية (دينار)<input type="number" step="0.01" min="0" name="fee_jod" value="${esc(t.fee_usd ? Math.round(t.fee_usd * jodRate() * 100) / 100 : 0)}"></label>
     <div class="full kpi" id="usdBox" style="padding:8px 12px"></div>
     <label class="full">رقم الحوالة / المرجع (MTCN أو رقم العملية)<input name="reference" dir="ltr" value="${esc(t.reference || '')}"></label>
@@ -1969,9 +1980,8 @@ function transferForm(t, accs, invs) {
   async f => {
     const link = f.enrollment_id, linkAmt = Number(f.link_amount || 0);
     delete f.enrollment_id; delete f.link_amount;
-    f.amount = Number(f.amount); f.rate_to_usd = Number(f.rate_to_usd || 1); f.fee_usd = Math.round(Number(f.fee_jod || 0) / jodRate() * 100) / 100; delete f.fee_jod;
-    if (f.currency === 'JOD') f.rate_to_usd = 1 / jodRate(); if (f.currency === 'USD') f.rate_to_usd = 1;
-    localStorage.setItem('rate_' + f.currency, f.rate_to_usd);
+    f.amount = Number(f.amount); f.rate_to_usd = Math.round(Number(f.rate_jod || 1) / jodRate() * 1e6) / 1e6; if (f.currency !== 'JOD' && f.currency !== 'USD') localStorage.setItem('jodrate_' + f.currency, f.rate_jod); delete f.rate_jod; f.fee_usd = Math.round(Number(f.fee_jod || 0) / jodRate() * 100) / 100; delete f.fee_jod;
+    if (f.currency === 'JOD') f.rate_to_usd = Math.round(1e6 / jodRate()) / 1e6; if (f.currency === 'USD') f.rate_to_usd = 1;
     if (f.reference && isNew) {
       const { data: dup } = await sb.from('transfers').select('ref_no').eq('reference', f.reference).limit(1);
       if (dup && dup.length && !confirm(`رقم المرجع نفسه مسجّل في الحوالة ${dup[0].ref_no}. هل تريد التسجيل مرة أخرى؟`)) return false;
@@ -1989,20 +1999,22 @@ function transferForm(t, accs, invs) {
   }, isNew ? 'تسجيل الحوالة' : 'حفظ');
   const calc = () => {
     const c = form.elements.currency.value;
-    if (c === 'JOD' || c === 'USD') form.elements.rate_to_usd.value = lastRate(c);
-    $('#rateL', form).style.display = (c === 'JOD' || c === 'USD') ? 'none' : '';
-    const a = Number(form.elements.amount.value || 0), r = Number(form.elements.rate_to_usd.value || 0), fee = Number(form.elements.fee_jod.value || 0);
-    const usd = Math.round(a * r * 100) / 100;
+    if (c === 'JOD' || c === 'USD') form.elements.rate_jod.value = jodPer(c);
+    $('#rateL', form).style.display = c === 'JOD' ? 'none' : '';
+    $('#rateSrc', form).textContent = c === 'USD' ? 'سعر الدولار من الإعدادات (الصناديق ← قواعد التقسيم)' : (LIVE_JOD && LIVE_JOD[c]) ? 'سعر اليوم من الإنترنت — عدّله إذا كان سعر الصرّاف مختلفًا' : 'سعر تقريبي — تأكد منه وعدّله';
+    const a = Number(form.elements.amount.value || 0), rj = Number(form.elements.rate_jod.value || 0), fee = Number(form.elements.fee_jod.value || 0);
+    const usd = Math.round(a * rj / jodRate() * 100) / 100;
     $('#usdBox', form).innerHTML = `بالدينار: <b>${jodTxt(usd)}</b> — الصافي بعد العمولة: <b>${jodN(jod(usd) - fee)}</b>` + (c !== 'JOD' ? ` <span class="muted">(سعر الدولار ${jodRate()} دينار)</span>` : '');
     if (form.elements.link_amount && !form.elements.link_amount.dataset.touched) form.elements.link_amount.value = usd || '';
   };
-  form.elements.currency.onchange = () => { form.elements.rate_to_usd.value = lastRate(form.elements.currency.value); calc(); };
+  form.elements.currency.onchange = () => { form.elements.rate_jod.value = jodPer(form.elements.currency.value); calc(); };
+  loadLiveRates().then(() => { if (isNew) form.elements.rate_jod.value = jodPer(form.elements.currency.value); calc(); });
   form.elements.account_id.onchange = () => calc();
-  ['amount', 'rate_to_usd', 'fee_jod'].forEach(n => form.elements[n].addEventListener('input', calc));
+  ['amount', 'rate_jod', 'fee_jod'].forEach(n => form.elements[n].addEventListener('input', calc));
   if (form.elements.link_amount) form.elements.link_amount.addEventListener('input', () => { form.elements.link_amount.dataset.touched = 1; });
   if (isNew) {
     if (!t.account_id) form.elements.account_id.onchange();
-    bindInvoicePicker(form, invs, e => { if (e && !form.elements.sender_name.value) form.elements.sender_name.value = e.leads?.full_name || ''; if (e && !form.elements.link_amount.dataset.touched) { const usd = Math.round(Number(form.elements.amount.value || 0) * Number(form.elements.rate_to_usd.value || 0) * 100) / 100; form.elements.link_amount.value = Math.min(usd || e.balance, e.balance); } });
+    bindInvoicePicker(form, invs, e => { if (e && !form.elements.sender_name.value) form.elements.sender_name.value = e.leads?.full_name || ''; if (e && !form.elements.link_amount.dataset.touched) { const usd = Math.round(Number(form.elements.amount.value || 0) * Number(form.elements.rate_jod.value || 0) / jodRate() * 100) / 100; form.elements.link_amount.value = Math.min(usd || e.balance, e.balance); } });
   }
   calc();
 }
