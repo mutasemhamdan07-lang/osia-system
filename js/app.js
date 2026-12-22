@@ -2227,12 +2227,12 @@ async function showAllocation(t) {
   const kp = rows.filter(x => x.f.action !== 'withdraw').reduce((s, x) => s + x.amt, 0);
   const form = modal(`توزيع الحوالة ${t.ref_no} — ${jodTxt(t.net_usd ?? t.amount_usd)}`, `<div class="full">
     <div class="grid c2" style="margin-bottom:10px">
-      <div class="kpi green"><div class="n">${jodTxt(wd)}</div><div class="l">اسحبه نقدًا</div></div>
-      <div class="kpi"><div class="n">${jodTxt(kp)}</div><div class="l">أبقِه في الحساب</div></div></div>
+      <div class="kpi green"><div class="n">${jodTxt(wd)}</div><div class="l">💵 تقدر تسحبه</div></div>
+      <div class="kpi"><div class="n">${jodTxt(kp)}</div><div class="l">🔒 خلّيه محجوزًا للمصاريف</div></div></div>
     ${rows.length ? table([
       { t: 'الصندوق', f: x => `<b>${esc(x.f.name)}</b>` },
       { t: 'المبلغ', num: true, f: x => jodTxt(x.amt) },
-      { t: 'الإجراء', f: x => x.f.action === 'withdraw' ? '<span class="badge b-ok">يُسحب</span>' : '<span class="badge b-contacted">يبقى</span>' }
+      { t: 'الإجراء', f: x => x.f.action === 'withdraw' ? '<span class="badge b-ok">تسحبه</span>' : '<span class="badge b-contacted">محجوز</span>' }
     ], rows) : '<p class="muted">لم تُقسم هذه الحوالة بعد. اضغط «إعادة الحساب» في صفحة الصناديق.</p>'}
     <p class="muted">التقسيم يتم بالترتيب: رسوم الشهادات لطلاب الدبلوم، ثم نسبة المدربين، ثم الصناديق الشهرية حتى يكتمل كل منها، ثم الفائض للاحتياطي والأرباح.</p></div>`, () => true, 'تم');
   $('[data-close]', form).remove();
@@ -2287,6 +2287,9 @@ async function viewFunds(main) {
   const short = monthly.reduce((a, x) => a + Math.max(0, x.target - x.inM), 0);
   const salShort = monthly.filter(x => x.f.key.startsWith('sal_')).reduce((a, x) => a + Math.max(0, x.target - x.inM), 0);
   const wdM = stat.filter(x => x.f.action === 'withdraw').reduce((a, x) => a + x.inM, 0);
+  const wdS = stat.filter(x => x.f.action === 'withdraw' && x.inM - x.outM > 0.005);
+  const avW = wdS.reduce((a, x) => a + x.inM - x.outM, 0);
+  const wdList = wdS.map(x => `${esc(x.f.name)}: ${jodTxt(x.inM - x.outM)}`).join('<br>');
   const months = [...new Set([today().slice(0, 7), ...al.map(a => String(a.month).slice(0, 7))])].sort().reverse();
 
   main.innerHTML = `<div class="head"><h1>الصناديق</h1><div class="actions"><button class="btn primary" id="spend">− صرف من صندوق</button><button class="btn" id="realloc">↻ إعادة الحساب</button></div></div>
@@ -2295,7 +2298,7 @@ async function viewFunds(main) {
       <span class="muted">سعر الدولار: ${jodRate()} دينار</span></div>
     <div class="grid k4" style="margin-bottom:12px">
       <div class="kpi green"><div class="n">${jodTxt(totalIn)}</div><div class="l">الوارد هذا الشهر (${(trs || []).length} حوالة)</div></div>
-      <div class="kpi"><div class="n">${jodTxt(wdM)}</div><div class="l">المخصص للسحب بالدينار (رواتب وأرباح)</div></div>
+      <div class="kpi green"><div class="n">${jodTxt(Math.max(0, avW))}</div><div class="l"><b>💵 تقدر تسحبه الآن</b>${wdList ? '<br>' + wdList : ''}</div></div>
       <div class="kpi ${salShort > 0 ? 'red' : 'green'}"><div class="n">${salShort > 0 ? jodTxt(salShort) : '✓ مكتملة'}</div><div class="l">${salShort > 0 ? 'ينقص لاكتمال الرواتب' : 'رواتب هذا الشهر'}</div></div>
       <div class="kpi ${short > 0 ? 'orange' : 'green'}"><div class="n">${short > 0 ? jodTxt(short) : '✓'}</div><div class="l">ينقص لاكتمال كل الصناديق الشهرية</div></div>
     </div><div id="fBody"></div>`;
@@ -2308,13 +2311,13 @@ async function viewFunds(main) {
       { t: 'الاكتمال', f: x => x.target ? `<div class="bar"><span style="width:${x.pct}%" class="${x.pct >= 100 ? 'full' : ''}"></span></div><span class="muted">${x.pct}% من ${x.f.currency === 'JOD' ? jodN(x.f.value) : jodTxt(x.target)}</span>` : '—' },
       { t: 'صُرف هذا الشهر', num: true, f: x => x.outM ? jodTxt(x.outM) : '—' },
       { t: 'رصيد الصندوق', num: true, f: x => `<b class="${x.bal < 0 ? 'red' : ''}">${jodTxt(Math.round(x.bal * 100) / 100)}</b>` },
-      { t: 'الإجراء', f: x => x.f.action === 'withdraw' ? '<span class="badge b-ok">يُسحب بالدينار</span>' : '<span class="badge b-contacted">يبقى في الحساب</span>' },
+      { t: 'الإجراء', f: x => x.f.action === 'withdraw' ? '<span class="badge b-ok">💵 تسحبه</span>' : '<span class="badge b-contacted">🔒 محجوز للمصروف</span>' },
       { t: '', f: x => `<button class="btn sm" data-sp="${x.f.key}">صرف</button>` }
     ], stat) + `<h2>توزيع حوالات الشهر</h2>` + table([
       { t: 'الحوالة', f: t => `<b>${esc(t.ref_no)}</b><br><span class="muted">${esc(t.received_at)} — ${esc(t.sender_name || '')}</span>` },
       { t: 'الصافي', num: true, f: t => jodTxt(t.net_usd) },
-      { t: 'يُسحب بالدينار', num: true, f: t => { const w = mAl.filter(a => a.transfer_id === t.id && (funds.find(f => f.key === a.fund_key) || {}).action === 'withdraw').reduce((x, a) => x + Number(a.amount_usd), 0); return `<b>${jodTxt(w)}</b>`; } },
-      { t: 'يبقى في الحساب', num: true, f: t => jodTxt(mAl.filter(a => a.transfer_id === t.id && (funds.find(f => f.key === a.fund_key) || {}).action !== 'withdraw').reduce((x, a) => x + Number(a.amount_usd), 0)) },
+      { t: 'تقدر تسحبه', num: true, f: t => { const w = mAl.filter(a => a.transfer_id === t.id && (funds.find(f => f.key === a.fund_key) || {}).action === 'withdraw').reduce((x, a) => x + Number(a.amount_usd), 0); return `<b>${jodTxt(w)}</b>`; } },
+      { t: 'محجوز للمصاريف', num: true, f: t => jodTxt(mAl.filter(a => a.transfer_id === t.id && (funds.find(f => f.key === a.fund_key) || {}).action !== 'withdraw').reduce((x, a) => x + Number(a.amount_usd), 0)) },
       { t: '', f: t => `<button class="btn sm" data-al="${t.id}">التفاصيل</button>` }
     ], trs || []);
     $$('[data-sp]', main).forEach(b => b.onclick = () => fundSpendForm(funds, accs || [], b.dataset.sp));
@@ -2342,7 +2345,7 @@ async function viewFunds(main) {
       { t: 'الترتيب', num: true, f: x => x.priority },
       { t: 'الصندوق', f: x => `<b>${esc(x.name)}</b>${x.active ? '' : ' <span class="badge b-bad">متوقف</span>'}${x.notes ? `<br><span class="muted">${esc(x.notes)}</span>` : ''}` },
       { t: 'القاعدة', f: x => esc(FUND_KIND[x.kind]) + '<br><b>' + esc(fundRule(x)) + '</b>' },
-      { t: 'الإجراء', f: x => x.action === 'withdraw' ? 'يُسحب' : 'يبقى' },
+      { t: 'الإجراء', f: x => x.action === 'withdraw' ? 'تسحبه' : 'محجوز' },
       { t: '', f: x => `<button class="btn sm" data-ef="${x.key}">تعديل</button>` }
     ], funds);
     const fundForm = (x = {}) => modal(x.key ? 'تعديل ' + x.name : 'صندوق جديد', `
@@ -2352,7 +2355,7 @@ async function viewFunds(main) {
       <label>القيمة (مبلغ أو نسبة)<input type="number" step="any" name="value" value="${esc(x.value ?? 0)}"></label>
       <label>العملة (للمبالغ)<select name="currency"><option value="JOD" ${x.currency !== 'USD' ? 'selected' : ''}>دينار</option><option value="USD" ${x.currency === 'USD' ? 'selected' : ''}>دولار</option></select></label>
       <label>الترتيب<input type="number" name="priority" value="${esc(x.priority ?? 100)}"></label>
-      <label>الإجراء<select name="action"><option value="keep" ${x.action !== 'withdraw' ? 'selected' : ''}>يبقى في الحساب</option><option value="withdraw" ${x.action === 'withdraw' ? 'selected' : ''}>يُسحب نقدًا</option></select></label>
+      <label>الإجراء<select name="action"><option value="keep" ${x.action !== 'withdraw' ? 'selected' : ''}>محجوز للمصروف (يبقى)</option><option value="withdraw" ${x.action === 'withdraw' ? 'selected' : ''}>يُسحب نقدًا</option></select></label>
       <label class="chk"><input type="checkbox" name="active" ${x.active !== false ? 'checked' : ''}> فعّال</label>
       <label class="full">ملاحظات<input name="notes" value="${esc(x.notes || '')}"></label>`,
     async f => {
