@@ -192,6 +192,7 @@ const NAV = [
   { h: '#/programs', t: 'البرامج', i: '📚' },
   { sec: 'الإدارة', admin: true },
   { h: '#/invoices', t: 'الفواتير', i: '🧾', admin: true },
+  { h: '#/admin/transfers', t: 'الحوالات الواردة', i: '🏦', admin: true },
   { h: '#/admin/daily', t: 'تقارير المبيعات اليومية', i: '🗂️', admin: true },
   { h: '#/admin/ads', t: 'الحسابات الإعلانية', i: '📣', admin: true },
   { h: '#/admin/reports', t: 'التقارير والأرباح', i: '📊', admin: true },
@@ -244,6 +245,7 @@ const ROUTES = [
   [/^#\/admin\/reports$/, viewReports, true],
   [/^#\/admin\/expenses$/, viewExpenses, true],
   [/^#\/admin\/ads$/, viewAdAccounts, true],
+  [/^#\/admin\/transfers$/, viewTransfers, true],
   [/^#\/admin\/daily$/, viewAdminDaily, true],
   [/^#\/daily$/, viewMyDaily],
   [/^#\/pipeline$/, viewPipeline],
@@ -1892,6 +1894,253 @@ async function viewPipeline(main) {
   let tm; $('#pq').oninput = e => { clearTimeout(tm); tm = setTimeout(() => { F.q = e.target.value; route(); }, 400); };
   $('#po').onchange = e => { F.owner = e.target.value; route(); };
   $('#pp').onchange = e => { F.program = e.target.value; route(); };
+}
+
+
+/* ---------------------------------------------------------------------
+   المحاسبة (1): الحوالات الواردة والحسابات المالية — للإدارة فقط
+   كل حوالة تُسجَّل مرة واحدة ثم تُربط بدفعات الطلاب (تؤكَّد الدفعة ويصدر السند)
+   --------------------------------------------------------------------- */
+const ACC_KIND = { bank: 'بنك', transfer: 'شركة حوالات', paypal: 'PayPal', cash: 'نقدي', other: 'أخرى' };
+const CURR = { USD: 'دولار $', JOD: 'دينار أردني', EUR: 'يورو', SAR: 'ريال سعودي', AED: 'درهم إماراتي', EGP: 'جنيه مصري', OTHER: 'أخرى' };
+const DEF_RATE = { USD: 1, JOD: 1.41, EUR: 1.08, SAR: 0.2667, AED: 0.2723, EGP: 0.02, OTHER: 1 };
+const lastRate = c => Number(localStorage.getItem('rate_' + c)) || DEF_RATE[c] || 1;
+const cur = (n, c) => c === 'USD' ? money(n) : `${Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${c}`;
+const trState = t => t.kind === 'other' ? 'other' : Number(t.matched_usd) <= 0 ? 'unmatched' : Number(t.matched_usd) + 0.01 < Number(t.amount_usd) ? 'partial' : 'matched';
+const TR_STATE = { unmatched: ['b-bad', 'غير مربوطة'], partial: ['b-waiting', 'مربوطة جزئيًا'], matched: ['b-ok', 'مربوطة بالكامل'], other: ['b-contacted', 'دخل آخر'] };
+
+async function loadInvoicesForMatch() {
+  const [{ data: ens }, { data: bals }] = await Promise.all([
+    sb.from('enrollments').select('id,invoice_no,program_id,agreed_price,status,leads(full_name,phone)').not('status', 'in', '(withdrawn,refunded)').order('created_at', { ascending: false }).limit(2000),
+    sb.from('enrollment_balances').select('enrollment_id,paid,balance')
+  ]);
+  const b = Object.fromEntries((bals || []).map(x => [x.enrollment_id, x]));
+  return (ens || []).map(e => ({ ...e, paid: Number((b[e.id] || {}).paid || 0), balance: Number((b[e.id] || { balance: e.agreed_price }).balance) }));
+}
+const invLabel = e => `${e.leads?.full_name || '—'} — ${e.invoice_no} — ${progName(e.program_id)} (متبقي ${money(e.balance)})`;
+
+// حقل بحث عن فاتورة طالب (بالاسم أو الهاتف أو رقم الفاتورة)
+function invoicePicker(invs, name = 'enrollment_id') {
+  return `<input type="search" class="invq" placeholder="🔍 ابحث باسم الطالب أو هاتفه أو رقم الفاتورة">
+    <select name="${name}" class="invsel" size="5" style="height:auto"><option value="">— لا شيء —</option>${invs.filter(e => e.balance > 0).slice(0, 60).map(e => `<option value="${e.id}">${esc(invLabel(e))}</option>`).join('')}</select>`;
+}
+function bindInvoicePicker(root, invs, onPick) {
+  const q = $('.invq', root), sel = $('.invsel', root);
+  q.oninput = () => {
+    const s = q.value.trim().toLowerCase();
+    const list = invs.filter(e => s ? ((e.leads?.full_name || '') + ' ' + (e.leads?.phone || '') + ' ' + e.invoice_no).toLowerCase().includes(s) : e.balance > 0).slice(0, 60);
+    sel.innerHTML = '<option value="">— لا شيء —</option>' + list.map(e => `<option value="${e.id}">${esc(invLabel(e))}</option>`).join('');
+  };
+  sel.onchange = () => onPick && onPick(invs.find(e => e.id === sel.value));
+}
+
+async function createPaymentFromTransfer(t, enrollmentId, amount) {
+  const { data, error } = await sb.from('payments').insert({
+    enrollment_id: enrollmentId, amount: Number(amount), method: t.method, paid_at: t.received_at,
+    reference: t.reference || t.ref_no, verified: true, transfer_id: t.id, notes: 'من الحوالة ' + t.ref_no
+  }).select('id').single();
+  if (fail(error)) return null;
+  return data.id;
+}
+
+function transferForm(t, accs, invs) {
+  const isNew = !t.id;
+  const c0 = t.currency || (accs.find(a => a.id === t.account_id) || accs[0] || {}).currency || 'USD';
+  const form = modal(isNew ? 'تسجيل حوالة واردة' : 'تعديل الحوالة ' + t.ref_no, `
+    <label>الحساب الذي وصلت إليه *<select name="account_id" required>${accs.filter(a => a.active || a.id === t.account_id).map(a => `<option value="${a.id}" data-cur="${a.currency}" ${a.id === t.account_id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
+    <label>تاريخ الوصول<input type="date" name="received_at" value="${esc(t.received_at || today())}"></label>
+    <label>طريقة التحويل<select name="method">${opts(L.method, t.method || 'bank')}</select></label>
+    <label>نوع الدخل<select name="kind"><option value="student" ${t.kind !== 'other' ? 'selected' : ''}>من طالب</option><option value="other" ${t.kind === 'other' ? 'selected' : ''}>دخل آخر (ليس من طالب)</option></select></label>
+    <label>اسم المحوِّل<input name="sender_name" value="${esc(t.sender_name || '')}"></label>
+    <label>دولة المحوِّل<input name="sender_country" value="${esc(t.sender_country || '')}"></label>
+    <label>المبلغ الواصل *<input type="number" step="0.01" min="0.01" name="amount" required value="${esc(t.amount || '')}"></label>
+    <label>العملة<select name="currency">${opts(CURR, c0)}</select></label>
+    <label>سعر الصرف: 1 من العملة = كم دولار؟<input type="number" step="0.000001" min="0" name="rate_to_usd" value="${esc(t.rate_to_usd || lastRate(c0))}"></label>
+    <label>عمولة الحوالة على الأكاديمية ($)<input type="number" step="0.01" min="0" name="fee_usd" value="${esc(t.fee_usd || 0)}"></label>
+    <div class="full kpi" id="usdBox" style="padding:8px 12px"></div>
+    <label class="full">رقم الحوالة / المرجع (MTCN أو رقم العملية)<input name="reference" dir="ltr" value="${esc(t.reference || '')}"></label>
+    ${isNew ? `<div class="full" id="linkBox"><b>ربطها بفاتورة طالب الآن (اختياري)</b>${invoicePicker(invs)}
+      <label>المبلغ الذي يُحسب للطالب ($)<input type="number" step="0.01" min="0" name="link_amount"></label></div>` : ''}
+    <label class="full">ملاحظات<textarea name="notes">${esc(t.notes || '')}</textarea></label>`,
+  async f => {
+    const link = f.enrollment_id, linkAmt = Number(f.link_amount || 0);
+    delete f.enrollment_id; delete f.link_amount;
+    f.amount = Number(f.amount); f.rate_to_usd = Number(f.rate_to_usd || 1); f.fee_usd = Number(f.fee_usd || 0);
+    localStorage.setItem('rate_' + f.currency, f.rate_to_usd);
+    if (f.reference && isNew) {
+      const { data: dup } = await sb.from('transfers').select('ref_no').eq('reference', f.reference).limit(1);
+      if (dup && dup.length && !confirm(`رقم المرجع نفسه مسجّل في الحوالة ${dup[0].ref_no}. هل تريد التسجيل مرة أخرى؟`)) return false;
+    }
+    const q = isNew ? sb.from('transfers').insert(f).select('*').single() : sb.from('transfers').update(f).eq('id', t.id).select('*').single();
+    const { data: saved, error } = await q;
+    if (fail(error)) return false;
+    if (isNew && link && f.kind !== 'other') {
+      const amt = linkAmt > 0 ? linkAmt : Math.round(f.amount * f.rate_to_usd * 100) / 100;
+      const pid = await createPaymentFromTransfer(saved, link, amt);
+      if (pid) { toast(`سُجّلت الحوالة ${saved.ref_no} ورُبطت بالطالب`); location.hash = '#/receipt/' + pid; return; }
+    }
+    toast(isNew ? `سُجّلت الحوالة ${saved.ref_no}` : 'تم الحفظ'); route();
+  }, isNew ? 'تسجيل الحوالة' : 'حفظ');
+  const calc = () => {
+    const a = Number(form.elements.amount.value || 0), r = Number(form.elements.rate_to_usd.value || 0), fee = Number(form.elements.fee_usd.value || 0);
+    const usd = Math.round(a * r * 100) / 100;
+    $('#usdBox', form).innerHTML = `بالدولار: <b>${money(usd)}</b> — الصافي بعد العمولة: <b>${money(usd - fee)}</b>`;
+    if (form.elements.link_amount && !form.elements.link_amount.dataset.touched) form.elements.link_amount.value = usd || '';
+  };
+  form.elements.currency.onchange = () => { form.elements.rate_to_usd.value = lastRate(form.elements.currency.value); calc(); };
+  form.elements.account_id.onchange = () => { const c = form.elements.account_id.selectedOptions[0]?.dataset.cur; if (c && isNew) { form.elements.currency.value = c; form.elements.rate_to_usd.value = lastRate(c); } calc(); };
+  ['amount', 'rate_to_usd', 'fee_usd'].forEach(n => form.elements[n].addEventListener('input', calc));
+  if (form.elements.link_amount) form.elements.link_amount.addEventListener('input', () => { form.elements.link_amount.dataset.touched = 1; });
+  if (isNew) {
+    if (!t.account_id) form.elements.account_id.onchange();
+    bindInvoicePicker(form, invs, e => { if (e && !form.elements.sender_name.value) form.elements.sender_name.value = e.leads?.full_name || ''; if (e && !form.elements.link_amount.dataset.touched) { const usd = Math.round(Number(form.elements.amount.value || 0) * Number(form.elements.rate_to_usd.value || 0) * 100) / 100; form.elements.link_amount.value = Math.min(usd || e.balance, e.balance); } });
+  }
+  calc();
+}
+
+async function matchTransfer(t, invs) {
+  const remain = Math.round((Number(t.amount_usd) - Number(t.matched_usd)) * 100) / 100;
+  const [{ data: linked }, { data: pend }] = await Promise.all([
+    sb.from('payments').select('id,amount,receipt_no,enrollment_id').eq('transfer_id', t.id),
+    sb.from('payments').select('id,amount,paid_at,method,reference,receipt_no,enrollment_id').is('transfer_id', null).eq('verified', false).order('paid_at', { ascending: false }).limit(200)
+  ]);
+  const enOf = id => invs.find(e => e.id === id) || {};
+  const sugg = (pend || []).sort((a, b) => Math.abs(a.amount - remain) - Math.abs(b.amount - remain)).slice(0, 15);
+  const form = modal(`ربط الحوالة ${t.ref_no} (${money(t.amount_usd)})`, `
+    <div class="full">
+      <p>المبلغ بالدولار: <b>${money(t.amount_usd)}</b> — المربوط: <b>${money(t.matched_usd)}</b> — الباقي للربط: <b class="${remain > 0 ? 'orange' : ''}">${money(remain)}</b></p>
+      ${(linked || []).length ? `<p class="muted">مربوطة بـ: ${(linked || []).map(p => `<a href="#/receipt/${p.id}">${esc(p.receipt_no)}</a> ${esc(enOf(p.enrollment_id).leads?.full_name || '')} (${money(p.amount)}) <button type="button" class="btn sm" data-unlink="${p.id}">فك الربط</button>`).join(' • ')}</p>` : ''}
+      <h3>1) دفعات سجّلها الموظفون وتنتظر التأكيد</h3>
+      ${sugg.length ? table([
+        { t: 'الطالب', f: p => esc(enOf(p.enrollment_id).leads?.full_name || '—') + `<br><span class="muted">${esc(enOf(p.enrollment_id).invoice_no || '')}</span>` },
+        { t: 'المبلغ', num: true, f: p => money(p.amount) },
+        { t: 'التاريخ', f: p => esc(p.paid_at) },
+        { t: 'المرجع', f: p => esc(p.reference || '') },
+        { t: '', f: p => `<button type="button" class="btn sm green" data-link="${p.id}">ربط وتأكيد</button>` }
+      ], sugg) : '<p class="muted">لا توجد دفعات بانتظار التأكيد.</p>'}
+      <h3>2) أو سجّل دفعة جديدة لطالب من هذه الحوالة</h3>
+      ${invoicePicker(invs)}
+      <label>المبلغ الذي يُحسب للطالب ($)<input type="number" step="0.01" min="0.01" name="amt" value="${remain > 0 ? remain : ''}"></label>
+    </div>`,
+  async f => {
+    if (!f.enrollment_id) { toast('اختر فاتورة الطالب أو اضغط «ربط وتأكيد» على دفعة موجودة', true); return false; }
+    const pid = await createPaymentFromTransfer(t, f.enrollment_id, f.amt);
+    if (!pid) return false;
+    toast('سُجّلت الدفعة ورُبطت بالحوالة'); location.hash = '#/receipt/' + pid;
+  }, 'تسجيل الدفعة وإصدار السند');
+  bindInvoicePicker(form, invs, e => { if (e) form.elements.amt.value = Math.min(remain > 0 ? remain : e.balance, e.balance); });
+  $$('[data-link]', form).forEach(b => b.onclick = async () => {
+    const { error } = await sb.from('payments').update({ transfer_id: t.id, verified: true }).eq('id', b.dataset.link);
+    if (fail(error)) return;
+    form.closest('.modal-bg').remove(); toast('رُبطت الدفعة بالحوالة وتأكدت'); route();
+  });
+  $$('[data-unlink]', form).forEach(b => b.onclick = async () => {
+    if (!confirm('فك ربط هذه الدفعة عن الحوالة؟ (الدفعة تبقى مسجّلة للطالب)')) return;
+    const { error } = await sb.from('payments').update({ transfer_id: null }).eq('id', b.dataset.unlink);
+    if (fail(error)) return;
+    form.closest('.modal-bg').remove(); toast('تم فك الربط'); route();
+  });
+}
+
+async function viewTransfers(main) {
+  const F = S.trF || (S.trF = { from: today().slice(0, 8) + '01', to: today(), acc: '', st: '', q: '', tab: 'tr' });
+  const [{ data: accs, error: e1 }, { data: trs, error: e2 }, { data: allTr }] = await Promise.all([
+    sb.from('money_accounts').select('*').order('created_at'),
+    sb.from('transfer_status').select('*').gte('received_at', F.from).lte('received_at', F.to).order('received_at', { ascending: false }).order('created_at', { ascending: false }).limit(2000),
+    sb.from('transfers').select('account_id,amount,currency,amount_usd,received_at')
+  ]);
+  if (e1 || e2) { main.innerHTML = `<div class="warn">نظام الحوالات غير مفعّل بعد في قاعدة البيانات (ملف supabase/07_accounting_transfers.sql).<br><small>${esc((e1 || e2).message)}</small></div>`; return; }
+  const accName = id => (accs.find(a => a.id === id) || {}).name || '—';
+  const qn = F.q.trim().toLowerCase();
+  const rows = trs.filter(t => (!F.acc || t.account_id === F.acc) && (!F.st || trState(t) === F.st) &&
+    (!qn || [t.ref_no, t.sender_name, t.reference, t.notes].join(' ').toLowerCase().includes(qn)));
+  const sum = (a, k) => a.reduce((s, x) => s + Number(x[k] || 0), 0);
+  const unm = trs.filter(t => ['unmatched', 'partial'].includes(trState(t)));
+  main.innerHTML = `<div class="head"><h1>الحوالات الواردة</h1><div class="actions"><button class="btn primary" id="addTr">+ حوالة واردة</button><button class="btn" id="csvTr">تصدير Excel</button></div></div>
+    <div class="tabs"><button class="btn ${F.tab === 'tr' ? 'primary' : ''}" data-tab="tr">🏦 الحوالات</button><button class="btn ${F.tab === 'acc' ? 'primary' : ''}" data-tab="acc">💼 الحسابات المالية (${accs.length})</button></div>
+    <div class="filters">
+      <label>من <input type="date" id="tFrom" value="${esc(F.from)}"></label><label>إلى <input type="date" id="tTo" value="${esc(F.to)}"></label>
+      <button class="btn sm" id="tMonth">هذا الشهر</button><button class="btn sm" id="tLast">الشهر الماضي</button>
+      ${F.tab === 'tr' ? `<select id="tAcc"><option value="">كل الحسابات</option>${accs.map(a => `<option value="${a.id}" ${a.id === F.acc ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
+      <select id="tSt"><option value="">كل الحالات</option>${Object.entries(TR_STATE).map(([k, v]) => `<option value="${k}" ${k === F.st ? 'selected' : ''}>${v[1]}</option>`).join('')}</select>
+      <input id="tQ" type="search" placeholder="🔍 رقم الحوالة أو المحوِّل أو المرجع" value="${esc(F.q)}">` : ''}
+    </div>
+    <div class="grid k4" style="margin-bottom:12px">
+      <div class="kpi green"><div class="n">${money(sum(trs, 'amount_usd'))}</div><div class="l">مجموع الوارد في الفترة (${trs.length} حوالة)</div></div>
+      <div class="kpi red"><div class="n">${money(sum(trs, 'fee_usd'))}</div><div class="l">عمولات الحوالات</div></div>
+      <div class="kpi"><div class="n">${money(sum(trs, 'net_usd'))}</div><div class="l">الصافي بعد العمولات</div></div>
+      <div class="kpi ${unm.length ? 'orange' : ''}"><div class="n">${unm.length}</div><div class="l">حوالات لم تُربط بطالب (${money(unm.reduce((s, t) => s + Number(t.amount_usd) - Number(t.matched_usd), 0))})</div></div>
+    </div>
+    <div id="tBody"></div>`;
+  const body = $('#tBody');
+  if (F.tab === 'tr') {
+    const perAcc = accs.map(a => { const x = trs.filter(t => t.account_id === a.id); return { a, n: x.length, orig: sum(x, 'amount'), usd: sum(x, 'amount_usd'), fee: sum(x, 'fee_usd'), net: sum(x, 'net_usd') }; }).filter(x => x.n);
+    body.innerHTML = (perAcc.length ? `<h2>حسب الحساب</h2>` + table([
+      { t: 'الحساب', f: x => `<b>${esc(x.a.name)}</b>` }, { t: 'عدد الحوالات', num: true, f: x => x.n },
+      { t: 'بالدولار', num: true, f: x => money(x.usd) }, { t: 'العمولات', num: true, f: x => money(x.fee) }, { t: 'الصافي', num: true, f: x => money(x.net) }
+    ], perAcc) : '') + `<h2>الحوالات (${rows.length})</h2>` + table([
+      { t: 'الرقم', f: t => `<b>${esc(t.ref_no)}</b><br><span class="muted">${esc(t.received_at)}</span>` },
+      { t: 'الحساب', f: t => esc(accName(t.account_id)) + `<br><span class="muted">${esc(L.method[t.method] || t.method)}</span>` },
+      { t: 'المحوِّل', f: t => esc(t.sender_name || '—') + (t.reference ? `<br><span class="muted" dir="ltr">${esc(t.reference)}</span>` : '') },
+      { t: 'المبلغ', num: true, f: t => cur(t.amount, t.currency) + (t.currency !== 'USD' ? `<br><span class="muted">${money(t.amount_usd)}</span>` : '') },
+      { t: 'العمولة', num: true, f: t => Number(t.fee_usd) ? money(t.fee_usd) : '—' },
+      { t: 'الحالة', f: t => { const s = TR_STATE[trState(t)]; return `<span class="badge ${s[0]}">${s[1]}</span>` + (t.payments_count ? `<br><span class="muted">${t.payments_count} دفعة — ${money(t.matched_usd)}</span>` : ''); } },
+      { t: '', f: t => `${t.kind !== 'other' ? `<button class="btn sm green" data-m="${t.id}">ربط بطالب</button> ` : ''}<button class="btn sm" data-e="${t.id}">تعديل</button> <button class="btn sm danger" data-d="${t.id}">حذف</button>` }
+    ], rows);
+  } else {
+    // الأرصدة التقديرية: الرصيد الافتتاحي + الحوالات الواردة منذ تاريخه (السحوبات والمصاريف تُضاف في المرحلة التالية)
+    const bal = a => {
+      const x = (allTr || []).filter(t => t.account_id === a.id && t.received_at >= a.opening_date);
+      return Number(a.opening_balance) + x.reduce((s, t) => s + (t.currency === a.currency ? Number(t.amount) : Number(t.amount_usd) / (lastRate(a.currency) || 1)), 0);
+    };
+    body.innerHTML = `<p class="muted">الرصيد التقديري = الرصيد الافتتاحي + الحوالات الواردة منذ تاريخه. السحوبات والمصاريف والرواتب ستُخصم منه في المرحلة التالية من نظام المحاسبة.</p>
+      <div class="actions" style="margin-bottom:8px"><button class="btn primary" id="addAcc">+ حساب مالي</button></div>` + table([
+      { t: 'الحساب', f: a => `<b>${esc(a.name)}</b>${a.active ? '' : ' <span class="badge b-bad">متوقف</span>'}<br><span class="muted">${esc(ACC_KIND[a.kind])}${a.holder ? ' — باسم ' + esc(a.holder) : ''}</span>` },
+      { t: 'العملة', f: a => esc(a.currency) },
+      { t: 'الرصيد الافتتاحي', num: true, f: a => cur(a.opening_balance, a.currency) + `<br><span class="muted">${esc(a.opening_date)}</span>` },
+      { t: 'الرصيد التقديري الآن', num: true, f: a => `<b>${cur(Math.round(bal(a) * 100) / 100, a.currency)}</b>` },
+      { t: '', f: a => `<button class="btn sm" data-ea="${a.id}">تعديل</button>` }
+    ], accs);
+    const accForm = (a = {}) => modal(a.id ? 'تعديل ' + a.name : 'حساب مالي جديد', `
+      <label class="full">اسم الحساب *<input name="name" required value="${esc(a.name || '')}"></label>
+      <label>النوع<select name="kind">${opts(ACC_KIND, a.kind || 'bank')}</select></label>
+      <label>العملة<select name="currency">${opts(CURR, a.currency || 'USD')}</select></label>
+      <label>باسم<input name="holder" value="${esc(a.holder || '')}"></label>
+      <label>الرصيد الافتتاحي (بعملة الحساب)<input type="number" step="0.01" name="opening_balance" value="${esc(a.opening_balance ?? 0)}"></label>
+      <label>تاريخ الرصيد الافتتاحي<input type="date" name="opening_date" value="${esc(a.opening_date || today())}"></label>
+      <label class="chk"><input type="checkbox" name="active" ${a.active !== false ? 'checked' : ''}> فعّال</label>
+      <label class="full">ملاحظات<textarea name="notes">${esc(a.notes || '')}</textarea></label>`,
+    async f => {
+      f.opening_balance = Number(f.opening_balance || 0);
+      const { error } = a.id ? await sb.from('money_accounts').update(f).eq('id', a.id) : await sb.from('money_accounts').insert(f);
+      if (fail(error)) return false;
+      toast('تم الحفظ'); route();
+    });
+    $('#addAcc').onclick = () => accForm();
+    $$('[data-ea]', main).forEach(b => b.onclick = () => accForm(accs.find(a => a.id === b.dataset.ea)));
+  }
+  const set = (a, b2) => { F.from = a; F.to = b2; route(); };
+  $('#tFrom').onchange = e => set(e.target.value || F.from, F.to);
+  $('#tTo').onchange = e => set(F.from, e.target.value || F.to);
+  $('#tMonth').onclick = () => set(today().slice(0, 8) + '01', today());
+  $('#tLast').onclick = () => { const l = addDays(today().slice(0, 8) + '01', -1); set(l.slice(0, 8) + '01', l); };
+  $$('[data-tab]', main).forEach(b => b.onclick = () => { F.tab = b.dataset.tab; route(); });
+  if ($('#tAcc')) $('#tAcc').onchange = e => { F.acc = e.target.value; route(); };
+  if ($('#tSt')) $('#tSt').onchange = e => { F.st = e.target.value; route(); };
+  let tm; if ($('#tQ')) $('#tQ').oninput = e => { clearTimeout(tm); tm = setTimeout(() => { F.q = e.target.value; route(); }, 400); };
+  let invs = null; const getInvs = async () => (invs ||= await loadInvoicesForMatch());
+  $('#addTr').onclick = async () => transferForm({ account_id: F.acc || null }, accs, await getInvs());
+  $$('[data-m]', main).forEach(b => b.onclick = async () => matchTransfer(trs.find(t => t.id === b.dataset.m), await getInvs()));
+  $$('[data-e]', main).forEach(b => b.onclick = async () => transferForm(trs.find(t => t.id === b.dataset.e), accs, await getInvs()));
+  $$('[data-d]', main).forEach(b => b.onclick = async () => {
+    const t = trs.find(x => x.id === b.dataset.d);
+    if (!confirm(`حذف الحوالة ${t.ref_no}؟ الدفعات المربوطة بها تبقى مسجّلة للطلاب لكن يُفك ربطها.`)) return;
+    const { error } = await sb.from('transfers').delete().eq('id', t.id);
+    if (!fail(error)) { toast('تم الحذف'); route(); }
+  });
+  $('#csvTr').onclick = () => csvDownload(`OSIA-transfers-${F.from}-${F.to}.csv`,
+    ['الرقم', 'التاريخ', 'الحساب', 'الطريقة', 'المحوّل', 'الدولة', 'المبلغ', 'العملة', 'سعر الصرف', 'بالدولار', 'العمولة', 'الصافي', 'المربوط بطلاب', 'الحالة', 'المرجع', 'ملاحظات'],
+    rows.map(t => [t.ref_no, t.received_at, accName(t.account_id), L.method[t.method], t.sender_name, t.sender_country, t.amount, t.currency, t.rate_to_usd, t.amount_usd, t.fee_usd, t.net_usd, t.matched_usd, TR_STATE[trState(t)][1], t.reference, t.notes]));
 }
 
 /* ---------------------------------------------------------------------
