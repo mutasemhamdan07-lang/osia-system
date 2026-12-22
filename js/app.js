@@ -60,6 +60,27 @@ const programOpts = (sel, empty = 'اختر البرنامج') => `<option value
 const staffOpts = (sel, empty) => (empty !== undefined ? `<option value="">${esc(empty)}</option>` : '') +
   S.staff.filter(p => p.active || p.id === sel).map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${esc(p.full_name)}</option>`).join('');
 
+// البائع الذي تُحوَّل إليه أرقام المسنجر (افتراضيًا: سامر)
+const handoffTarget = () => (S.staff.find(p => p.active && p.role === 'sales' && /سامر/.test(p.full_name || '')) || {}).id || '';
+const handoffName = () => { const id = handoffTarget(); return id ? staffName(id) : 'البائع'; };
+const handoffPending = r => r.handed_at && (!r.last_contact_at || r.last_contact_at < r.handed_at) && !CLOSED.includes(r.status);
+const ago = ts => { const m = Math.max(0, Math.round((Date.now() - new Date(ts)) / 60000)); return m < 60 ? m + ' دقيقة' : m < 1440 ? Math.floor(m / 60) + ' ساعة' : Math.floor(m / 1440) + ' يوم'; };
+function handoffForm(lead, after) {
+  modal('تحويل العميل إلى بائع', `
+    <p class="full muted">سيظهر العميل فورًا في «مهامي اليوم» عند البائع، ويبقى مسجّلًا أنك أنت من جاب العميل.</p>
+    <label>حوّله إلى<select name="to" required>${staffOpts(handoffTarget() !== lead.owner_id ? handoffTarget() : '', 'اختر البائع')}</select></label>
+    <label class="full">ماذا قال الطالب في المسنجر؟<textarea name="note" placeholder="مثال: يسأل عن السعر والتقسيط، يفضّل الاتصال بعد 5 مساءً">${esc(lead.handoff_note || '')}</textarea></label>`,
+  async f => {
+    if (!f.to) { toast('اختر البائع', true); return false; }
+    const upd = { owner_id: f.to, handed_at: new Date().toISOString(), handoff_note: f.note || null, updated_at: new Date().toISOString() };
+    if (!lead.referred_by) upd.referred_by = lead.owner_id || S.me.id;
+    const { error } = await sb.from('leads').update(upd).eq('id', lead.id);
+    if (fail(error)) return false;
+    toast('تم تحويل العميل إلى ' + staffName(f.to));
+    after ? after() : route();
+  }, 'تحويل');
+}
+
 function toast(msg, err) {
   const d = document.createElement('div');
   if (err) d.className = 'err';
@@ -197,6 +218,7 @@ const NAV = [
   { h: '#/admin/payroll', t: 'الرواتب والسلف', i: '👛', admin: true },
   { h: '#/admin/trainers', t: 'مستحقات المدربين', i: '🧑‍🏫', admin: true },
   { h: '#/admin/daily', t: 'تقارير المبيعات اليومية', i: '🗂️', admin: true },
+  { h: '#/admin/handoffs', t: 'تحويلات المسنجر للمبيعات', i: '↪️', admin: true },
   { h: '#/admin/ads', t: 'الحسابات الإعلانية', i: '📣', admin: true },
   { h: '#/admin/reports', t: 'التقارير والأرباح', i: '📊', admin: true },
   { h: '#/admin/expenses', t: 'المصاريف', i: '🧾', admin: true },
@@ -253,6 +275,7 @@ const ROUTES = [
   [/^#\/admin\/payroll$/, viewPayroll, true],
   [/^#\/admin\/trainers$/, viewTrainerDues, true],
   [/^#\/admin\/daily$/, viewAdminDaily, true],
+  [/^#\/admin\/handoffs$/, viewHandoffs, true],
   [/^#\/daily$/, viewMyDaily],
   [/^#\/pipeline$/, viewPipeline],
   [/^#\/admin\/users$/, viewUsers, true],
@@ -305,15 +328,19 @@ async function viewToday(main) {
   let nq = sb.from('leads').select('id,full_name,phone,program_id,source,created_at,owner_id').eq('status', 'new').order('created_at').limit(300);
   let uq = sb.from('leads').select('id,full_name,phone,program_id,status,next_follow_up,follow_up_count,owner_id')
     .gt('next_follow_up', t).lte('next_follow_up', addDays(t, 7)).not('status', 'in', `(${CLOSED.join(',')})`).order('next_follow_up').limit(300);
+  let hq = sb.from('leads').select('id,full_name,phone,program_id,status,owner_id,referred_by,handed_at,last_contact_at,handoff_note')
+    .not('handed_at', 'is', null).gte('handed_at', new Date(Date.now() - 30 * 864e5).toISOString()).order('handed_at').limit(300);
   const who = scope === 'mine' ? S.me.id : scope.startsWith('u:') ? scope.slice(2) : null;
-  if (who) { fq = fq.eq('owner_id', who); nq = nq.eq('owner_id', who); uq = uq.eq('owner_id', who); }
-  const [fu, nl, bal, unv, up] = await Promise.all([
+  if (who) { fq = fq.eq('owner_id', who); nq = nq.eq('owner_id', who); uq = uq.eq('owner_id', who); hq = hq.eq('owner_id', who); }
+  const [fu, nl, bal, unv, up, hd] = await Promise.all([
     fq, nq,
     sb.from('enrollment_balances').select('*').gt('overdue', 0).not('status', 'in', '(withdrawn,refunded)').order('next_due_date').limit(300),
     canVerify() ? sb.from('payments').select('id,amount,method,paid_at,reference,enrollment_id,enrollments(invoice_no,lead_id,leads(full_name))').eq('verified', false).order('paid_at').limit(100) : Promise.resolve({ data: [] }),
-    uq
+    uq, hq
   ]);
   const upcoming = up.data || [];
+  const handed = (hd.data || []).filter(handoffPending);
+  const handedIds = new Set(handed.map(r => r.id));
   let overdue = bal.data || [];
   if (who) overdue = overdue.filter(r => r.seller_id === who);
   const leadIds = [...new Set(overdue.map(r => r.lead_id))];
@@ -322,7 +349,7 @@ async function viewToday(main) {
     const { data } = await sb.from('leads').select('id,full_name,phone').in('id', leadIds);
     (data || []).forEach(l => { lm[l.id] = l; });
   }
-  const follow = fu.data || [], news = nl.data || [];
+  const follow = fu.data || [], news = (nl.data || []).filter(r => !handedIds.has(r.id));
   const late = follow.filter(r => r.next_follow_up < t);
 
   main.innerHTML = `<div class="head"><h1>مهامي اليوم — ${esc(t)}</h1>
@@ -335,6 +362,16 @@ async function viewToday(main) {
       <div class="kpi"><div class="n">${news.length}</div><div class="l">عملاء جدد لم يُتواصل معهم</div></div>
       <div class="kpi red"><div class="n">${overdue.length}</div><div class="l">طلاب عليهم دفعات متأخرة</div></div>
     </div>
+    ${handed.length ? `<div class="warn"><b>🔔 عملاء محوّلون ولم يُتصل بهم بعد — ${handed.length}</b> (اتصل خلال ساعة من التحويل، ثم سجّل متابعة ليختفي التنبيه)</div>
+    ${table([
+      { t: 'العميل', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'البرنامج', f: r => esc(progName(r.program_id)) },
+      { t: 'جابه', f: r => esc(staffName(r.referred_by)) },
+      { t: 'حُوّل إلى', f: r => esc(staffName(r.owner_id)) },
+      { t: 'منذ', f: r => `<span class="badge ${Date.now() - new Date(r.handed_at) > 3600e3 ? 'b-bad' : 'b-orange'}">${ago(r.handed_at)}</span>` },
+      { t: 'من المسنجر', f: r => esc((r.handoff_note || '').slice(0, 80)) },
+      { t: '', f: r => waBtn(r.phone, fillTpl('wa_first_contact', { name: r.full_name, program: progName(r.program_id), seller: staffName(r.owner_id) })) }
+    ], handed, r => '#/lead/' + r.id)}` : ''}
     <h2>المتابعات المستحقة</h2>
     ${table([
       { t: 'العميل', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
@@ -416,6 +453,8 @@ async function leadForm(lead = {}, after) {
     <label>الحساب الإعلاني<select name="ad_account_id">${adOpts(lead.ad_account_id)}</select></label>
     <label>الحملة / الإعلان<input name="campaign" value="${esc(lead.campaign)}"></label>
     <label>البائع المسؤول<select name="owner_id" ${!isNew && !isAdmin() ? 'disabled' : ''}>${staffOpts(lead.owner_id || S.me.id)}</select></label>
+    ${isNew ? `<label>حوّله مباشرة إلى بائع؟<select name="handoff_to"><option value="">لا، سأتابعه بنفسي</option>${S.staff.filter(p => p.active && p.role === 'sales' && p.id !== S.me.id).map(p => `<option value="${p.id}">نعم، إلى ${esc(p.full_name)}</option>`).join('')}</select></label>
+    <label class="full">ماذا قال الطالب في المسنجر؟ (للتحويل)<input name="handoff_note" placeholder="يسأل عن السعر، يفضّل الاتصال مساءً…"></label>` : ''}
     <label>الحالة<select name="status">${opts(L.status, lead.status || 'new')}</select></label>
     <label>درجة الاهتمام<select name="temperature">${opts(L.temperature, lead.temperature, '—')}</select></label>
     <label>الاعتراض الرئيسي<select name="objection">${opts(L.objection, lead.objection, 'لا يوجد')}</select></label>
@@ -425,11 +464,14 @@ async function leadForm(lead = {}, after) {
   async f => {
     if (!isNew && !isAdmin()) delete f.owner_id;
     if (isNew) {
+      const hto = f.handoff_to; delete f.handoff_to;
+      if (hto) { f.referred_by = S.me.id; f.owner_id = hto; f.handed_at = new Date().toISOString(); }
+      if (!f.handoff_note) delete f.handoff_note;
       const { data: dup } = await sb.from('leads').select('id,full_name,owner_id').eq('phone', f.phone).limit(1);
       if (dup && dup.length && !confirm(`هذا الرقم مسجّل مسبقًا باسم "${dup[0].full_name}" مع ${staffName(dup[0].owner_id)}. هل تريد إضافته مرة أخرى؟`)) return false;
       const { data, error } = await sb.from('leads').insert(f).select('id').single();
       if (fail(error)) return false;
-      toast('تمت إضافة العميل');
+      toast(hto ? 'تمت إضافة العميل وتحويله إلى ' + staffName(hto) : 'تمت إضافة العميل');
       location.hash = '#/lead/' + data.id;
     } else {
       f.updated_at = new Date().toISOString();
@@ -520,6 +562,7 @@ async function viewLead(main, id) {
       ${waBtn(lead.phone, fillTpl('wa_first_contact', vars), 'رسالة ترحيب')}
       ${waBtn(lead.phone, fillTpl('wa_follow_up', vars), 'رسالة متابعة')}
       <button class="btn" id="edit">تعديل</button>
+      ${CLOSED.includes(lead.status) ? '' : `<button class="btn orange" id="handoff">↪️ تحويل لـ${esc(handoffName())}</button>`}
       <button class="btn green" id="enroll">تسجيل في برنامج</button>
       ${isAdmin() ? '<button class="btn danger" id="del">حذف</button>' : ''}</div></div>
   <div class="grid c2">
@@ -531,6 +574,8 @@ async function viewLead(main, id) {
       <dt>الدفعة المنتظرة</dt><dd><select id="cohortSel"><option value="">— غير محددة —</option>${(cohorts || []).filter(c => c.program_id === lead.program_id || c.id === lead.cohort_id).map(c => `<option value="${c.id}" ${c.id === lead.cohort_id ? 'selected' : ''}>${esc(c.title || '')} ${esc(c.start_date || '')}</option>`).join('')}</select></dd>
       <dt>المصدر</dt><dd>${esc(L.source[lead.source])} ${lead.ad_account_id ? '— <b dir="ltr">' + esc(adName(lead.ad_account_id)) + '</b>' : ''} ${lead.campaign ? '— ' + esc(lead.campaign) : ''}</dd>
       <dt>البائع</dt><dd>${esc(staffName(lead.owner_id))}</dd>
+      ${lead.referred_by ? `<dt>جابه</dt><dd>${esc(staffName(lead.referred_by))} — حُوّل ${esc(fdt(lead.handed_at))} ${handoffPending(lead) ? `<span class="badge b-bad">لم يُتصل به بعد (${ago(lead.handed_at)})</span>` : '<span class="badge b-ok">تم التواصل</span>'}</dd>` : ''}
+      ${lead.handoff_note ? `<dt>من المسنجر</dt><dd style="white-space:pre-wrap">${esc(lead.handoff_note)}</dd>` : ''}
       <dt>درجة الاهتمام</dt><dd>${badge(L.temperature, lead.temperature)}</dd>
       <dt>الاعتراض</dt><dd>${esc(L.objection[lead.objection] || '—')} ${lead.objection_details ? '— ' + esc(lead.objection_details) : ''}</dd>
       <dt>المتابعة القادمة</dt><dd>${esc(lead.next_follow_up || '—')}</dd>
@@ -561,6 +606,7 @@ async function viewLead(main, id) {
   ${journey}`;
 
   $('#edit').onclick = () => leadForm(lead);
+  if ($('#handoff')) $('#handoff').onclick = () => handoffForm(lead);
   $('#enroll').onclick = () => enrollForm(lead, cohorts || []);
   $('#cohortSel').onchange = async e => {
     const v = e.target.value || null;
@@ -1454,6 +1500,64 @@ async function viewMyDaily(main) {
 }
 
 // صفحة الإدارة: تقارير كل الموظفين
+async function viewHandoffs(main) {
+  const from = sessionStorage.getItem('hoFrom') || addDays(today(), -30), to = sessionStorage.getItem('hoTo') || today();
+  main.innerHTML = `<div class="head"><h1>تحويلات المسنجر للمبيعات</h1></div>
+    <div class="filters"><label>من <input type="date" id="hf" value="${from}"></label><label>إلى <input type="date" id="ht" value="${to}"></label></div>
+    <div id="ho"><div class="empty">جارٍ التحميل…</div></div>`;
+  const load = async () => {
+    const f = $('#hf').value, t = $('#ht').value;
+    sessionStorage.setItem('hoFrom', f); sessionStorage.setItem('hoTo', t);
+    const { data, error } = await sb.from('leads').select('id,full_name,program_id,status,owner_id,referred_by,handed_at,last_contact_at')
+      .not('referred_by', 'is', null).gte('handed_at', f + 'T00:00:00').lte('handed_at', t + 'T23:59:59').order('handed_at', { ascending: false }).limit(2000);
+    if (fail(error)) return;
+    const rows = data || [];
+    const mins = r => r.last_contact_at && r.last_contact_at >= r.handed_at ? (new Date(r.last_contact_at) - new Date(r.handed_at)) / 60000 : null;
+    const fmtM = m => m == null ? '—' : m < 60 ? Math.round(m) + ' دقيقة' : (m / 60).toFixed(1) + ' ساعة';
+    const group = key => {
+      const g = {};
+      rows.forEach(r => {
+        const k = r[key]; const x = g[k] = g[k] || { id: k, n: 0, called: 0, waiting: 0, enrolled: 0, lost: 0, tm: [] };
+        x.n++; const m = mins(r);
+        if (m != null) { x.called++; x.tm.push(m); } else if (handoffPending(r)) x.waiting++;
+        if (r.status === 'enrolled') x.enrolled++;
+        if (['not_interested', 'lost'].includes(r.status)) x.lost++;
+      });
+      return Object.values(g).sort((a, b) => b.n - a.n);
+    };
+    const avg = a => a.length ? a.reduce((s, v) => s + v, 0) / a.length : null;
+    const pct = (a, b) => b ? Math.round(100 * a / b) + '%' : '—';
+    $('#ho').innerHTML = `<h2>حسب من جاب العميل</h2>` + table([
+      { t: 'الموظفة', f: r => esc(staffName(r.id)) },
+      { t: 'عملاء حوّلتهم', num: true, f: r => r.n },
+      { t: 'تم الاتصال بهم', num: true, f: r => r.called },
+      { t: 'بانتظار اتصال', num: true, f: r => r.waiting ? `<span class="badge b-bad">${r.waiting}</span>` : 0 },
+      { t: 'سجّلوا', num: true, f: r => r.enrolled },
+      { t: 'نسبة التسجيل', num: true, f: r => pct(r.enrolled, r.n) },
+      { t: 'غير مهتم / ضائع', num: true, f: r => r.lost }
+    ], group('referred_by')) + `<h2>حسب البائع المستلم</h2>` + table([
+      { t: 'البائع', f: r => esc(staffName(r.id)) },
+      { t: 'عملاء استلمهم', num: true, f: r => r.n },
+      { t: 'اتصل بهم', num: true, f: r => r.called },
+      { t: 'لم يتصل بعد', num: true, f: r => r.waiting ? `<span class="badge b-bad">${r.waiting}</span>` : 0 },
+      { t: 'متوسط وقت أول اتصال', num: true, f: r => fmtM(avg(r.tm)) },
+      { t: 'سجّلوا', num: true, f: r => r.enrolled },
+      { t: 'نسبة الإغلاق', num: true, f: r => pct(r.enrolled, r.n) }
+    ], group('owner_id')) + `<h2>كل التحويلات — ${rows.length}</h2>` + table([
+      { t: 'العميل', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'البرنامج', f: r => esc(progName(r.program_id)) },
+      { t: 'جابه', f: r => esc(staffName(r.referred_by)) },
+      { t: 'البائع', f: r => esc(staffName(r.owner_id)) },
+      { t: 'وقت التحويل', f: r => esc(fdt(r.handed_at)) },
+      { t: 'أول اتصال بعد', f: r => mins(r) != null ? fmtM(mins(r)) : handoffPending(r) ? `<span class="badge b-bad">لم يُتصل (${ago(r.handed_at)})</span>` : '—' },
+      { t: 'الحالة', f: r => badge(L.status, r.status) }
+    ], rows, r => '#/lead/' + r.id);
+    bindRowLinks($('#ho'));
+  };
+  $('#hf').onchange = load; $('#ht').onchange = load;
+  await load();
+}
+
 async function viewAdminDaily(main) {
   const F = S.admDaily || (S.admDaily = { from: today(), to: today(), staff: '' });
   let q = sb.from('chat_logs').select('*').gte('log_date', F.from).lte('log_date', F.to);

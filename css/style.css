@@ -51,6 +51,7 @@ h3{font-size:16px;margin:12px 0 8px}
 .btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
 .btn.primary:hover{background:#174f8c}
 .btn.green{background:var(--green);border-color:var(--green);color:#fff}
+.btn.orange{background:#e8892b;border-color:#e8892b;color:#fff}
 .btn.wa{background:#25d366;border-color:#25d366;color:#fff}
 .btn.danger{color:var(--red);border-color:#f0c4bf}
 .btn.sm{padding:3px 9px;font-size:12.5px}
