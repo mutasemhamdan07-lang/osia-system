@@ -2128,10 +2128,10 @@ async function viewTransfers(main) {
   } else {
     // الأرصدة التقديرية: الرصيد الافتتاحي + الحوالات الواردة منذ تاريخه (السحوبات والمصاريف تُضاف في المرحلة التالية)
     const bal = a => {
-      const x = (allTr || []).filter(t => t.account_id === a.id && t.received_at >= a.opening_date);
+      const x = (allTr || []).filter(t => t.account_id === a.id && (!Number(a.opening_balance) || t.received_at >= a.opening_date));
       return Number(a.opening_balance) + x.reduce((s, t) => s + (t.currency === a.currency ? Number(t.amount) : Number(t.amount_usd) / (lastRate(a.currency) || 1)), 0);
     };
-    body.innerHTML = `<p class="muted">الرصيد التقديري = الرصيد الافتتاحي + الحوالات الواردة منذ تاريخه. السحوبات والمصاريف والرواتب ستُخصم منه في المرحلة التالية من نظام المحاسبة.</p>
+    body.innerHTML = `<p class="muted">الرصيد التقديري = الرصيد الافتتاحي + الحوالات الواردة منذ تاريخه (إذا كان الرصيد الافتتاحي صفرًا تُحسب كل الحوالات). السحوبات والمصاريف والرواتب ستُخصم منه في المرحلة التالية من نظام المحاسبة.</p>
       <div class="actions" style="margin-bottom:8px"><button class="btn primary" id="addAcc">+ مركز تحويل أو حساب جديد</button></div>` + table([
       { t: 'الحساب', f: a => `<b>${esc(a.name)}</b>${a.active ? '' : ' <span class="badge b-bad">متوقف</span>'}<br><span class="muted">${esc(ACC_KIND[a.kind])}${a.holder ? ' — باسم ' + esc(a.holder) : ''}</span>` },
       { t: 'العملة', f: a => esc(a.currency) },
