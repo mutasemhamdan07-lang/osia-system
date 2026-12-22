@@ -303,13 +303,17 @@ async function viewToday(main) {
   let fq = sb.from('leads').select('id,full_name,phone,program_id,status,next_follow_up,follow_up_count,owner_id,objection')
     .lte('next_follow_up', t).not('status', 'in', `(${CLOSED.join(',')})`).order('next_follow_up').limit(300);
   let nq = sb.from('leads').select('id,full_name,phone,program_id,source,created_at,owner_id').eq('status', 'new').order('created_at').limit(300);
+  let uq = sb.from('leads').select('id,full_name,phone,program_id,status,next_follow_up,follow_up_count,owner_id')
+    .gt('next_follow_up', t).lte('next_follow_up', addDays(t, 7)).not('status', 'in', `(${CLOSED.join(',')})`).order('next_follow_up').limit(300);
   const who = scope === 'mine' ? S.me.id : scope.startsWith('u:') ? scope.slice(2) : null;
-  if (who) { fq = fq.eq('owner_id', who); nq = nq.eq('owner_id', who); }
-  const [fu, nl, bal, unv] = await Promise.all([
+  if (who) { fq = fq.eq('owner_id', who); nq = nq.eq('owner_id', who); uq = uq.eq('owner_id', who); }
+  const [fu, nl, bal, unv, up] = await Promise.all([
     fq, nq,
     sb.from('enrollment_balances').select('*').gt('overdue', 0).not('status', 'in', '(withdrawn,refunded)').order('next_due_date').limit(300),
-    canVerify() ? sb.from('payments').select('id,amount,method,paid_at,reference,enrollment_id,enrollments(invoice_no,lead_id,leads(full_name))').eq('verified', false).order('paid_at').limit(100) : Promise.resolve({ data: [] })
+    canVerify() ? sb.from('payments').select('id,amount,method,paid_at,reference,enrollment_id,enrollments(invoice_no,lead_id,leads(full_name))').eq('verified', false).order('paid_at').limit(100) : Promise.resolve({ data: [] }),
+    uq
   ]);
+  const upcoming = up.data || [];
   let overdue = bal.data || [];
   if (who) overdue = overdue.filter(r => r.seller_id === who);
   const leadIds = [...new Set(overdue.map(r => r.lead_id))];
@@ -341,6 +345,14 @@ async function viewToday(main) {
       { t: 'البائع', f: r => esc(staffName(r.owner_id)) },
       { t: '', f: r => waBtn(r.phone, fillTpl('wa_follow_up', { name: r.full_name, program: progName(r.program_id), seller: S.me.full_name })) }
     ], follow, r => '#/lead/' + r.id)}
+    <h2>المتابعات القادمة (خلال 7 أيام) — ${upcoming.length}</h2>
+    ${table([
+      { t: 'العميل', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'البرنامج', f: r => esc(progName(r.program_id)) },
+      { t: 'الحالة', f: r => badge(L.status, r.status) },
+      { t: 'موعد المتابعة', f: r => esc(r.next_follow_up) + (r.next_follow_up === addDays(t, 1) ? ' <span class="badge b-orange">غدًا</span>' : '') },
+      { t: 'البائع', f: r => esc(staffName(r.owner_id)) }
+    ], upcoming, r => '#/lead/' + r.id)}
     <h2>عملاء جدد بانتظار أول تواصل</h2>
     ${table([
       { t: 'العميل', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
