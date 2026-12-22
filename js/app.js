@@ -1906,8 +1906,9 @@ async function viewPipeline(main) {
 const ACC_KIND = { bank: 'بنك', transfer: 'شركة حوالات', paypal: 'PayPal', cash: 'نقدي', other: 'أخرى' };
 const CURR = { USD: 'دولار $', JOD: 'دينار أردني', EUR: 'يورو', SAR: 'ريال سعودي', AED: 'درهم إماراتي', EGP: 'جنيه مصري', OTHER: 'أخرى' };
 const DEF_RATE = { USD: 1, JOD: 1.41, EUR: 1.08, SAR: 0.2667, AED: 0.2723, EGP: 0.02, OTHER: 1 };
-const lastRate = c => Number(localStorage.getItem('rate_' + c)) || DEF_RATE[c] || 1;
-const cur = (n, c) => c === 'USD' ? money(n) : `${Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${c}`;
+const lastRate = c => c === 'USD' ? 1 : c === 'JOD' ? 1 / jodRate() : (Number(localStorage.getItem('rate_' + c)) || DEF_RATE[c] || 1);
+const cur = (n, c) => c === 'USD' ? jodTxt(n) : c === 'JOD' ? jodN(n) : `${Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${c}`;
+const jodN = n => (Math.round(Number(n || 0) * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' د.أ';
 const trState = t => t.kind === 'other' ? 'other' : Number(t.matched_usd) <= 0 ? 'unmatched' : Number(t.matched_usd) + 0.01 < Number(t.amount_usd) ? 'partial' : 'matched';
 const TR_STATE = { unmatched: ['b-bad', 'غير مربوطة'], partial: ['b-waiting', 'مربوطة جزئيًا'], matched: ['b-ok', 'مربوطة بالكامل'], other: ['b-contacted', 'دخل آخر'] };
 
@@ -1919,7 +1920,7 @@ async function loadInvoicesForMatch() {
   const b = Object.fromEntries((bals || []).map(x => [x.enrollment_id, x]));
   return (ens || []).map(e => ({ ...e, paid: Number((b[e.id] || {}).paid || 0), balance: Number((b[e.id] || { balance: e.agreed_price }).balance) }));
 }
-const invLabel = e => `${e.leads?.full_name || '—'} — ${e.invoice_no} — ${progName(e.program_id)} (متبقي ${money(e.balance)})`;
+const invLabel = e => `${e.leads?.full_name || '—'} — ${e.invoice_no} — ${progName(e.program_id)} (متبقي ${jodTxt(e.balance)})`;
 
 // حقل بحث عن فاتورة طالب (بالاسم أو الهاتف أو رقم الفاتورة)
 function invoicePicker(invs, name = 'enrollment_id') {
@@ -1947,7 +1948,7 @@ async function createPaymentFromTransfer(t, enrollmentId, amount) {
 
 function transferForm(t, accs, invs) {
   const isNew = !t.id;
-  const c0 = t.currency || 'USD';
+  const c0 = t.currency || 'JOD';
   const form = modal(isNew ? 'تسجيل حوالة واردة' : 'تعديل الحوالة ' + t.ref_no, `
     <label>الحساب الذي وصلت إليه *<select name="account_id" required>${accs.filter(a => a.active || a.id === t.account_id).map(a => `<option value="${a.id}" data-cur="${a.currency}" ${a.id === t.account_id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
     <label>تاريخ الوصول<input type="date" name="received_at" value="${esc(t.received_at || today())}"></label>
@@ -1958,17 +1959,18 @@ function transferForm(t, accs, invs) {
     <label>دولة المحوِّل<input name="sender_country" value="${esc(t.sender_country || '')}"></label>
     <label>المبلغ الواصل *<input type="number" step="0.01" min="0.01" name="amount" required value="${esc(t.amount || '')}"></label>
     <label>العملة<select name="currency">${opts(CURR, c0)}</select></label>
-    <label>سعر الصرف: 1 من العملة = كم دولار؟<input type="number" step="0.000001" min="0" name="rate_to_usd" value="${esc(t.rate_to_usd || lastRate(c0))}"></label>
-    <label>عمولة الحوالة على الأكاديمية ($)<input type="number" step="0.01" min="0" name="fee_usd" value="${esc(t.fee_usd || 0)}"></label>
+    <label id="rateL">سعر الصرف: 1 من العملة = كم دولار؟<input type="number" step="0.000001" min="0" name="rate_to_usd" value="${esc(t.rate_to_usd || lastRate(c0))}"></label>
+    <label>عمولة الحوالة على الأكاديمية (دينار)<input type="number" step="0.01" min="0" name="fee_jod" value="${esc(t.fee_usd ? Math.round(t.fee_usd * jodRate() * 100) / 100 : 0)}"></label>
     <div class="full kpi" id="usdBox" style="padding:8px 12px"></div>
     <label class="full">رقم الحوالة / المرجع (MTCN أو رقم العملية)<input name="reference" dir="ltr" value="${esc(t.reference || '')}"></label>
     ${isNew ? `<div class="full" id="linkBox"><b>ربطها بفاتورة طالب الآن (اختياري)</b>${invoicePicker(invs)}
-      <label>المبلغ الذي يُحسب للطالب ($)<input type="number" step="0.01" min="0" name="link_amount"></label></div>` : ''}
+      <label>المبلغ الذي يُحسب للطالب بالدولار (عملة الفاتورة)<input type="number" step="0.01" min="0" name="link_amount"></label></div>` : ''}
     <label class="full">ملاحظات<textarea name="notes">${esc(t.notes || '')}</textarea></label>`,
   async f => {
     const link = f.enrollment_id, linkAmt = Number(f.link_amount || 0);
     delete f.enrollment_id; delete f.link_amount;
-    f.amount = Number(f.amount); f.rate_to_usd = Number(f.rate_to_usd || 1); f.fee_usd = Number(f.fee_usd || 0);
+    f.amount = Number(f.amount); f.rate_to_usd = Number(f.rate_to_usd || 1); f.fee_usd = Math.round(Number(f.fee_jod || 0) / jodRate() * 100) / 100; delete f.fee_jod;
+    if (f.currency === 'JOD') f.rate_to_usd = 1 / jodRate(); if (f.currency === 'USD') f.rate_to_usd = 1;
     localStorage.setItem('rate_' + f.currency, f.rate_to_usd);
     if (f.reference && isNew) {
       const { data: dup } = await sb.from('transfers').select('ref_no').eq('reference', f.reference).limit(1);
@@ -1986,14 +1988,17 @@ function transferForm(t, accs, invs) {
     if (isNew) setTimeout(() => showAllocation(saved).catch(() => {}), 600);
   }, isNew ? 'تسجيل الحوالة' : 'حفظ');
   const calc = () => {
-    const a = Number(form.elements.amount.value || 0), r = Number(form.elements.rate_to_usd.value || 0), fee = Number(form.elements.fee_usd.value || 0);
+    const c = form.elements.currency.value;
+    if (c === 'JOD' || c === 'USD') form.elements.rate_to_usd.value = lastRate(c);
+    $('#rateL', form).style.display = (c === 'JOD' || c === 'USD') ? 'none' : '';
+    const a = Number(form.elements.amount.value || 0), r = Number(form.elements.rate_to_usd.value || 0), fee = Number(form.elements.fee_jod.value || 0);
     const usd = Math.round(a * r * 100) / 100;
-    $('#usdBox', form).innerHTML = `بالدولار: <b>${money(usd)}</b> — الصافي بعد العمولة: <b>${money(usd - fee)}</b>`;
+    $('#usdBox', form).innerHTML = `بالدينار: <b>${jodTxt(usd)}</b> — الصافي بعد العمولة: <b>${jodN(jod(usd) - fee)}</b>` + (c !== 'JOD' ? ` <span class="muted">(سعر الدولار ${jodRate()} دينار)</span>` : '');
     if (form.elements.link_amount && !form.elements.link_amount.dataset.touched) form.elements.link_amount.value = usd || '';
   };
   form.elements.currency.onchange = () => { form.elements.rate_to_usd.value = lastRate(form.elements.currency.value); calc(); };
   form.elements.account_id.onchange = () => calc();
-  ['amount', 'rate_to_usd', 'fee_usd'].forEach(n => form.elements[n].addEventListener('input', calc));
+  ['amount', 'rate_to_usd', 'fee_jod'].forEach(n => form.elements[n].addEventListener('input', calc));
   if (form.elements.link_amount) form.elements.link_amount.addEventListener('input', () => { form.elements.link_amount.dataset.touched = 1; });
   if (isNew) {
     if (!t.account_id) form.elements.account_id.onchange();
@@ -2010,21 +2015,21 @@ async function matchTransfer(t, invs) {
   ]);
   const enOf = id => invs.find(e => e.id === id) || {};
   const sugg = (pend || []).sort((a, b) => Math.abs(a.amount - remain) - Math.abs(b.amount - remain)).slice(0, 15);
-  const form = modal(`ربط الحوالة ${t.ref_no} (${money(t.amount_usd)})`, `
+  const form = modal(`ربط الحوالة ${t.ref_no} (${jodTxt(t.amount_usd)})`, `
     <div class="full">
-      <p>المبلغ بالدولار: <b>${money(t.amount_usd)}</b> — المربوط: <b>${money(t.matched_usd)}</b> — الباقي للربط: <b class="${remain > 0 ? 'orange' : ''}">${money(remain)}</b></p>
-      ${(linked || []).length ? `<p class="muted">مربوطة بـ: ${(linked || []).map(p => `<a href="#/receipt/${p.id}">${esc(p.receipt_no)}</a> ${esc(enOf(p.enrollment_id).leads?.full_name || '')} (${money(p.amount)}) <button type="button" class="btn sm" data-unlink="${p.id}">فك الربط</button>`).join(' • ')}</p>` : ''}
+      <p>مبلغ الحوالة: <b>${jodTxt(t.amount_usd)}</b> — المربوط: <b>${jodTxt(t.matched_usd)}</b> — الباقي للربط: <b class="${remain > 0 ? 'orange' : ''}">${jodTxt(remain)}</b></p>
+      ${(linked || []).length ? `<p class="muted">مربوطة بـ: ${(linked || []).map(p => `<a href="#/receipt/${p.id}">${esc(p.receipt_no)}</a> ${esc(enOf(p.enrollment_id).leads?.full_name || '')} (${jodTxt(p.amount)}) <button type="button" class="btn sm" data-unlink="${p.id}">فك الربط</button>`).join(' • ')}</p>` : ''}
       <h3>1) دفعات سجّلها الموظفون وتنتظر التأكيد</h3>
       ${sugg.length ? table([
         { t: 'الطالب', f: p => esc(enOf(p.enrollment_id).leads?.full_name || '—') + `<br><span class="muted">${esc(enOf(p.enrollment_id).invoice_no || '')}</span>` },
-        { t: 'المبلغ', num: true, f: p => money(p.amount) },
+        { t: 'المبلغ', num: true, f: p => jodTxt(p.amount) },
         { t: 'التاريخ', f: p => esc(p.paid_at) },
         { t: 'المرجع', f: p => esc(p.reference || '') },
         { t: '', f: p => `<button type="button" class="btn sm green" data-link="${p.id}">ربط وتأكيد</button>` }
       ], sugg) : '<p class="muted">لا توجد دفعات بانتظار التأكيد.</p>'}
       <h3>2) أو سجّل دفعة جديدة لطالب من هذه الحوالة</h3>
       ${invoicePicker(invs)}
-      <label>المبلغ الذي يُحسب للطالب ($)<input type="number" step="0.01" min="0.01" name="amt" value="${remain > 0 ? remain : ''}"></label>
+      <label>المبلغ الذي يُحسب للطالب بالدولار (عملة الفاتورة)<input type="number" step="0.01" min="0.01" name="amt" value="${remain > 0 ? remain : ''}"></label>
     </div>`,
   async f => {
     if (!f.enrollment_id) { toast('اختر فاتورة الطالب أو اضغط «ربط وتأكيد» على دفعة موجودة', true); return false; }
@@ -2070,10 +2075,10 @@ async function viewTransfers(main) {
       <input id="tQ" type="search" placeholder="🔍 رقم الحوالة أو المحوِّل أو المرجع" value="${esc(F.q)}">` : ''}
     </div>
     <div class="grid k4" style="margin-bottom:12px">
-      <div class="kpi green"><div class="n">${money(sum(trs, 'amount_usd'))}</div><div class="l">مجموع الوارد في الفترة (${trs.length} حوالة)</div></div>
-      <div class="kpi red"><div class="n">${money(sum(trs, 'fee_usd'))}</div><div class="l">عمولات الحوالات</div></div>
-      <div class="kpi"><div class="n">${money(sum(trs, 'net_usd'))}</div><div class="l">الصافي بعد العمولات</div></div>
-      <div class="kpi ${unm.length ? 'orange' : ''}"><div class="n">${unm.length}</div><div class="l">حوالات لم تُربط بطالب (${money(unm.reduce((s, t) => s + Number(t.amount_usd) - Number(t.matched_usd), 0))})</div></div>
+      <div class="kpi green"><div class="n">${jodTxt(sum(trs, 'amount_usd'))}</div><div class="l">مجموع الوارد في الفترة (${trs.length} حوالة)</div></div>
+      <div class="kpi red"><div class="n">${jodTxt(sum(trs, 'fee_usd'))}</div><div class="l">عمولات الحوالات</div></div>
+      <div class="kpi"><div class="n">${jodTxt(sum(trs, 'net_usd'))}</div><div class="l">الصافي بعد العمولات</div></div>
+      <div class="kpi ${unm.length ? 'orange' : ''}"><div class="n">${unm.length}</div><div class="l">حوالات لم تُربط بطالب (${jodTxt(unm.reduce((s, t) => s + Number(t.amount_usd) - Number(t.matched_usd), 0))})</div></div>
     </div>
     <div id="tBody"></div>`;
   const body = $('#tBody');
@@ -2083,17 +2088,17 @@ async function viewTransfers(main) {
     const perAcc = accs.map(a => { const x = trs.filter(t => t.account_id === a.id); return { a, n: x.length, orig: sum(x, 'amount'), usd: sum(x, 'amount_usd'), fee: sum(x, 'fee_usd'), net: sum(x, 'net_usd') }; }).filter(x => x.n);
     body.innerHTML = (perAcc.length ? `<h2>حسب الحساب</h2>` + table([
       { t: 'الحساب', f: x => `<b>${esc(x.a.name)}</b>` }, { t: 'عدد الحوالات', num: true, f: x => x.n },
-      { t: 'بالدولار', num: true, f: x => money(x.usd) }, { t: 'العمولات', num: true, f: x => money(x.fee) }, { t: 'الصافي', num: true, f: x => money(x.net) }
+      { t: 'المبلغ', num: true, f: x => jodTxt(x.usd) }, { t: 'العمولات', num: true, f: x => jodTxt(x.fee) }, { t: 'الصافي', num: true, f: x => jodTxt(x.net) }
     ], perAcc) : '') + (rcvs.length ? `<h2>حسب المستلم (الحوالة باسم مين)</h2>` + table([
-      { t: 'المستلم', f: x => `<b>${esc(x.n)}</b>` }, { t: 'عدد الحوالات', num: true, f: x => x.c }, { t: 'الصافي', num: true, f: x => money(x.net) }
+      { t: 'المستلم', f: x => `<b>${esc(x.n)}</b>` }, { t: 'عدد الحوالات', num: true, f: x => x.c }, { t: 'الصافي', num: true, f: x => jodTxt(x.net) }
     ], rcvs) : '') + `<h2>الحوالات (${rows.length})</h2>` + table([
       { t: 'الرقم', f: t => `<b>${esc(t.ref_no)}</b><br><span class="muted">${esc(t.received_at)}</span>` },
       { t: 'الحساب', f: t => esc(accName(t.account_id)) + `<br><span class="muted">${esc(L.method[t.method] || t.method)}</span>` },
       { t: 'باسم', f: t => `<b>${esc(t.receiver_name || '—')}</b>` },
       { t: 'المحوِّل', f: t => esc(t.sender_name || '—') + (t.reference ? `<br><span class="muted" dir="ltr">${esc(t.reference)}</span>` : '') },
-      { t: 'المبلغ', num: true, f: t => cur(t.amount, t.currency) + (t.currency !== 'USD' ? `<br><span class="muted">${money(t.amount_usd)}</span>` : '') },
-      { t: 'العمولة', num: true, f: t => Number(t.fee_usd) ? money(t.fee_usd) : '—' },
-      { t: 'الحالة', f: t => { const s = TR_STATE[trState(t)]; return `<span class="badge ${s[0]}">${s[1]}</span>` + (t.payments_count ? `<br><span class="muted">${t.payments_count} دفعة — ${money(t.matched_usd)}</span>` : ''); } },
+      { t: 'المبلغ', num: true, f: t => t.currency === 'JOD' ? `<b>${jodN(t.amount)}</b>` : `<b>${jodTxt(t.amount_usd)}</b><br><span class="muted">${cur(t.amount, t.currency)}</span>` },
+      { t: 'العمولة', num: true, f: t => Number(t.fee_usd) ? jodTxt(t.fee_usd) : '—' },
+      { t: 'الحالة', f: t => { const s = TR_STATE[trState(t)]; return `<span class="badge ${s[0]}">${s[1]}</span>` + (t.payments_count ? `<br><span class="muted">${t.payments_count} دفعة — ${jodTxt(t.matched_usd)}</span>` : ''); } },
       { t: '', f: t => `<button class="btn sm primary" data-al="${t.id}">التوزيع</button> ${t.kind !== 'other' ? `<button class="btn sm green" data-m="${t.id}">ربط بطالب</button> ` : ''}<button class="btn sm" data-e="${t.id}">تعديل</button> <button class="btn sm danger" data-d="${t.id}">حذف</button>` }
     ], rows);
   } else {
@@ -2113,7 +2118,7 @@ async function viewTransfers(main) {
     const accForm = (a = {}) => modal(a.id ? 'تعديل ' + a.name : 'حساب مالي جديد', `
       <label class="full">اسم الحساب *<input name="name" required value="${esc(a.name || '')}"></label>
       <label>النوع<select name="kind">${opts(ACC_KIND, a.kind || 'bank')}</select></label>
-      <label>العملة<select name="currency">${opts(CURR, a.currency || 'USD')}</select></label>
+      <label>العملة<select name="currency">${opts(CURR, a.currency || 'JOD')}</select></label>
       <label>باسم<input name="holder" value="${esc(a.holder || '')}"></label>
       <label>الرصيد الافتتاحي (بعملة الحساب)<input type="number" step="0.01" name="opening_balance" value="${esc(a.opening_balance ?? 0)}"></label>
       <label>تاريخ الرصيد الافتتاحي<input type="date" name="opening_date" value="${esc(a.opening_date || today())}"></label>
@@ -2176,14 +2181,13 @@ async function showAllocation(t) {
   const rows = (funds || []).map(f => ({ f, amt: (al || []).filter(a => a.fund_key === f.key).reduce((s, a) => s + Number(a.amount_usd), 0) })).filter(x => x.amt > 0);
   const wd = rows.filter(x => x.f.action === 'withdraw').reduce((s, x) => s + x.amt, 0);
   const kp = rows.filter(x => x.f.action !== 'withdraw').reduce((s, x) => s + x.amt, 0);
-  const form = modal(`توزيع الحوالة ${t.ref_no} — ${money(t.net_usd ?? t.amount_usd)}`, `<div class="full">
+  const form = modal(`توزيع الحوالة ${t.ref_no} — ${jodTxt(t.net_usd ?? t.amount_usd)}`, `<div class="full">
     <div class="grid c2" style="margin-bottom:10px">
-      <div class="kpi green"><div class="n">${jodTxt(wd)}</div><div class="l">اسحبه نقدًا بالدينار (${money(wd)})</div></div>
-      <div class="kpi"><div class="n">${money(kp)}</div><div class="l">أبقِه في الحساب</div></div></div>
+      <div class="kpi green"><div class="n">${jodTxt(wd)}</div><div class="l">اسحبه نقدًا</div></div>
+      <div class="kpi"><div class="n">${jodTxt(kp)}</div><div class="l">أبقِه في الحساب</div></div></div>
     ${rows.length ? table([
       { t: 'الصندوق', f: x => `<b>${esc(x.f.name)}</b>` },
-      { t: 'بالدولار', num: true, f: x => money(x.amt) },
-      { t: 'بالدينار', num: true, f: x => jodTxt(x.amt) },
+      { t: 'المبلغ', num: true, f: x => jodTxt(x.amt) },
       { t: 'الإجراء', f: x => x.f.action === 'withdraw' ? '<span class="badge b-ok">يُسحب</span>' : '<span class="badge b-contacted">يبقى</span>' }
     ], rows) : '<p class="muted">لم تُقسم هذه الحوالة بعد. اضغط «إعادة الحساب» في صفحة الصناديق.</p>'}
     <p class="muted">التقسيم يتم بالترتيب: رسوم الشهادات لطلاب الدبلوم، ثم نسبة المدربين، ثم الصناديق الشهرية حتى يكتمل كل منها، ثم الفائض للاحتياطي والأرباح.</p></div>`, () => true, 'تم');
@@ -2208,7 +2212,7 @@ function fundSpendForm(funds, accs, fundKey) {
     toast('سُجّل الصرف'); route();
   }, 'تسجيل الصرف');
   const E = fm.elements;
-  const upd = () => { const a = Number(E.amount_original.value || 0); $('#spUsd', fm).textContent = E.currency.value === 'JOD' ? `= ${money(Math.round(a / jodRate() * 100) / 100)} بسعر ${jodRate()} دينار للدولار` : `= ${jodTxt(a)}`; };
+  const upd = () => { const a = Number(E.amount_original.value || 0); $('#spUsd', fm).textContent = E.currency.value === 'JOD' ? '' : `= ${jodTxt(a)} (سعر الدولار ${jodRate()} دينار)`; };
   E.amount_original.addEventListener('input', upd); E.currency.addEventListener('change', upd); upd();
 }
 
@@ -2246,27 +2250,27 @@ async function viewFunds(main) {
     <div class="filters"><label>الشهر <select id="fm">${months.map(x => `<option ${x === F.month ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
       <span class="muted">سعر الدولار: ${jodRate()} دينار</span></div>
     <div class="grid k4" style="margin-bottom:12px">
-      <div class="kpi green"><div class="n">${money(totalIn)}</div><div class="l">الوارد هذا الشهر (${(trs || []).length} حوالة)</div></div>
+      <div class="kpi green"><div class="n">${jodTxt(totalIn)}</div><div class="l">الوارد هذا الشهر (${(trs || []).length} حوالة)</div></div>
       <div class="kpi"><div class="n">${jodTxt(wdM)}</div><div class="l">المخصص للسحب بالدينار (رواتب وأرباح)</div></div>
       <div class="kpi ${salShort > 0 ? 'red' : 'green'}"><div class="n">${salShort > 0 ? jodTxt(salShort) : '✓ مكتملة'}</div><div class="l">${salShort > 0 ? 'ينقص لاكتمال الرواتب' : 'رواتب هذا الشهر'}</div></div>
-      <div class="kpi ${short > 0 ? 'orange' : 'green'}"><div class="n">${short > 0 ? money(short) : '✓'}</div><div class="l">ينقص لاكتمال كل الصناديق الشهرية</div></div>
+      <div class="kpi ${short > 0 ? 'orange' : 'green'}"><div class="n">${short > 0 ? jodTxt(short) : '✓'}</div><div class="l">ينقص لاكتمال كل الصناديق الشهرية</div></div>
     </div><div id="fBody"></div>`;
   const body = $('#fBody');
 
   if (F.tab === 'month') {
     body.innerHTML = table([
       { t: 'الصندوق', f: x => `<b>${esc(x.f.name)}</b>${x.f.active ? '' : ' <span class="badge b-bad">متوقف</span>'}<br><span class="muted">${esc(fundRule(x.f))}</span>` },
-      { t: 'دخل هذا الشهر', num: true, f: x => money(x.inM) + (x.f.currency === 'JOD' || x.f.action === 'withdraw' ? `<br><span class="muted">${jodTxt(x.inM)}</span>` : '') },
-      { t: 'الاكتمال', f: x => x.target ? `<div class="bar"><span style="width:${x.pct}%" class="${x.pct >= 100 ? 'full' : ''}"></span></div><span class="muted">${x.pct}% من ${money(Math.round(x.target))}${x.f.currency === 'JOD' ? ` (${Number(x.f.value)} د.أ)` : ''}</span>` : '—' },
-      { t: 'صُرف هذا الشهر', num: true, f: x => x.outM ? money(x.outM) : '—' },
-      { t: 'رصيد الصندوق', num: true, f: x => `<b class="${x.bal < 0 ? 'red' : ''}">${money(Math.round(x.bal * 100) / 100)}</b>` },
+      { t: 'دخل هذا الشهر', num: true, f: x => jodTxt(x.inM) },
+      { t: 'الاكتمال', f: x => x.target ? `<div class="bar"><span style="width:${x.pct}%" class="${x.pct >= 100 ? 'full' : ''}"></span></div><span class="muted">${x.pct}% من ${x.f.currency === 'JOD' ? jodN(x.f.value) : jodTxt(x.target)}</span>` : '—' },
+      { t: 'صُرف هذا الشهر', num: true, f: x => x.outM ? jodTxt(x.outM) : '—' },
+      { t: 'رصيد الصندوق', num: true, f: x => `<b class="${x.bal < 0 ? 'red' : ''}">${jodTxt(Math.round(x.bal * 100) / 100)}</b>` },
       { t: 'الإجراء', f: x => x.f.action === 'withdraw' ? '<span class="badge b-ok">يُسحب بالدينار</span>' : '<span class="badge b-contacted">يبقى في الحساب</span>' },
       { t: '', f: x => `<button class="btn sm" data-sp="${x.f.key}">صرف</button>` }
     ], stat) + `<h2>توزيع حوالات الشهر</h2>` + table([
       { t: 'الحوالة', f: t => `<b>${esc(t.ref_no)}</b><br><span class="muted">${esc(t.received_at)} — ${esc(t.sender_name || '')}</span>` },
-      { t: 'الصافي', num: true, f: t => money(t.net_usd) },
+      { t: 'الصافي', num: true, f: t => jodTxt(t.net_usd) },
       { t: 'يُسحب بالدينار', num: true, f: t => { const w = mAl.filter(a => a.transfer_id === t.id && (funds.find(f => f.key === a.fund_key) || {}).action === 'withdraw').reduce((x, a) => x + Number(a.amount_usd), 0); return `<b>${jodTxt(w)}</b>`; } },
-      { t: 'يبقى في الحساب', num: true, f: t => money(mAl.filter(a => a.transfer_id === t.id && (funds.find(f => f.key === a.fund_key) || {}).action !== 'withdraw').reduce((x, a) => x + Number(a.amount_usd), 0)) },
+      { t: 'يبقى في الحساب', num: true, f: t => jodTxt(mAl.filter(a => a.transfer_id === t.id && (funds.find(f => f.key === a.fund_key) || {}).action !== 'withdraw').reduce((x, a) => x + Number(a.amount_usd), 0)) },
       { t: '', f: t => `<button class="btn sm" data-al="${t.id}">التفاصيل</button>` }
     ], trs || []);
     $$('[data-sp]', main).forEach(b => b.onclick = () => fundSpendForm(funds, accs || [], b.dataset.sp));
@@ -2278,7 +2282,7 @@ async function viewFunds(main) {
       { t: 'التاريخ', f: e => esc(e.spent_at) },
       { t: 'الصندوق', f: e => esc(fname(e.fund_key)) },
       { t: 'البيان', f: e => esc(e.notes || '') },
-      { t: 'المبلغ', num: true, f: e => (e.currency === 'JOD' && e.amount_original ? `${Number(e.amount_original)} د.أ<br><span class="muted">${money(e.amount)}</span>` : money(e.amount)) },
+      { t: 'المبلغ', num: true, f: e => (e.currency === 'JOD' && e.amount_original ? jodN(e.amount_original) : jodTxt(e.amount)) },
       { t: 'من حساب', f: e => esc(aname(e.account_id)) },
       { t: '', f: e => `<button class="btn sm danger" data-dx="${e.id}">حذف</button>` }
     ], mEx);
@@ -2302,7 +2306,7 @@ async function viewFunds(main) {
       <label class="full">الاسم *<input name="name" required value="${esc(x.name || '')}"></label>
       <label>نوع القاعدة<select name="kind">${opts(FUND_KIND, x.kind || 'monthly')}</select></label>
       <label>القيمة (مبلغ أو نسبة)<input type="number" step="0.01" name="value" value="${esc(x.value ?? 0)}"></label>
-      <label>العملة (للمبالغ)<select name="currency"><option value="USD" ${x.currency !== 'JOD' ? 'selected' : ''}>دولار</option><option value="JOD" ${x.currency === 'JOD' ? 'selected' : ''}>دينار</option></select></label>
+      <label>العملة (للمبالغ)<select name="currency"><option value="JOD" ${x.currency !== 'USD' ? 'selected' : ''}>دينار</option><option value="USD" ${x.currency === 'USD' ? 'selected' : ''}>دولار</option></select></label>
       <label>الترتيب<input type="number" name="priority" value="${esc(x.priority ?? 100)}"></label>
       <label>الإجراء<select name="action"><option value="keep" ${x.action !== 'withdraw' ? 'selected' : ''}>يبقى في الحساب</option><option value="withdraw" ${x.action === 'withdraw' ? 'selected' : ''}>يُسحب نقدًا</option></select></label>
       <label class="chk"><input type="checkbox" name="active" ${x.active !== false ? 'checked' : ''}> فعّال</label>
