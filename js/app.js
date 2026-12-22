@@ -1961,7 +1961,7 @@ function transferForm(t, accs, invs) {
   const isNew = !t.id;
   const c0 = t.currency || 'JOD';
   const form = modal(isNew ? 'تسجيل حوالة واردة' : 'تعديل الحوالة ' + t.ref_no, `
-    <label>الحساب الذي وصلت إليه *<select name="account_id" required>${accs.filter(a => a.active || a.id === t.account_id).map(a => `<option value="${a.id}" data-cur="${a.currency}" ${a.id === t.account_id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
+    <label>الحساب الذي وصلت إليه *<select name="account_id" required>${accs.filter(a => a.active || a.id === t.account_id).map(a => `<option value="${a.id}" data-cur="${a.currency}" ${a.id === t.account_id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}<option value="__new">➕ إضافة مركز تحويل جديد…</option></select></label>
     <label>تاريخ الوصول<input type="date" name="received_at" value="${esc(t.received_at || today())}"></label>
     <label>طريقة التحويل<select name="method">${opts(L.method, t.method || 'bank')}</select></label>
     <label>نوع الدخل<select name="kind"><option value="student" ${t.kind !== 'other' ? 'selected' : ''}>من طالب</option><option value="other" ${t.kind === 'other' ? 'selected' : ''}>دخل آخر (ليس من طالب)</option></select></label>
@@ -2009,7 +2009,19 @@ function transferForm(t, accs, invs) {
   };
   form.elements.currency.onchange = () => { form.elements.rate_jod.value = jodPer(form.elements.currency.value); calc(); };
   loadLiveRates().then(() => { if (isNew) form.elements.rate_jod.value = jodPer(form.elements.currency.value); calc(); });
-  form.elements.account_id.onchange = () => calc();
+  let prevAcc = form.elements.account_id.value;
+  form.elements.account_id.onchange = async () => {
+    const sel = form.elements.account_id;
+    if (sel.value !== '__new') { prevAcc = sel.value; return calc(); }
+    const name = (prompt('اسم مركز التحويل الجديد (مثال: صرافة الحمدان):') || '').trim();
+    if (!name) { sel.value = prevAcc; return; }
+    const { data: a, error } = await sb.from('money_accounts').insert({ name, kind: 'transfer', currency: 'JOD', active: true }).select('*').single();
+    if (fail(error)) { sel.value = prevAcc; return; }
+    accs.push(a);
+    const o = document.createElement('option'); o.value = a.id; o.textContent = a.name; o.dataset.cur = 'JOD';
+    sel.insertBefore(o, sel.querySelector('option[value="__new"]')); sel.value = prevAcc = a.id;
+    toast('أُضيف مركز التحويل: ' + name); calc();
+  };
   ['amount', 'rate_jod', 'fee_jod'].forEach(n => form.elements[n].addEventListener('input', calc));
   if (form.elements.link_amount) form.elements.link_amount.addEventListener('input', () => { form.elements.link_amount.dataset.touched = 1; });
   if (isNew) {
@@ -2120,7 +2132,7 @@ async function viewTransfers(main) {
       return Number(a.opening_balance) + x.reduce((s, t) => s + (t.currency === a.currency ? Number(t.amount) : Number(t.amount_usd) / (lastRate(a.currency) || 1)), 0);
     };
     body.innerHTML = `<p class="muted">الرصيد التقديري = الرصيد الافتتاحي + الحوالات الواردة منذ تاريخه. السحوبات والمصاريف والرواتب ستُخصم منه في المرحلة التالية من نظام المحاسبة.</p>
-      <div class="actions" style="margin-bottom:8px"><button class="btn primary" id="addAcc">+ حساب مالي</button></div>` + table([
+      <div class="actions" style="margin-bottom:8px"><button class="btn primary" id="addAcc">+ مركز تحويل أو حساب جديد</button></div>` + table([
       { t: 'الحساب', f: a => `<b>${esc(a.name)}</b>${a.active ? '' : ' <span class="badge b-bad">متوقف</span>'}<br><span class="muted">${esc(ACC_KIND[a.kind])}${a.holder ? ' — باسم ' + esc(a.holder) : ''}</span>` },
       { t: 'العملة', f: a => esc(a.currency) },
       { t: 'الرصيد الافتتاحي', num: true, f: a => cur(a.opening_balance, a.currency) + `<br><span class="muted">${esc(a.opening_date)}</span>` },
