@@ -3132,24 +3132,26 @@ async function brochureOpen(p) {
 function brochureUpload(p, after) {
   const inp = document.createElement('input');
   inp.type = 'file'; inp.accept = '.pdf,.png,.jpg,.jpeg,.pptx,.docx';
-  inp.onchange = async () => {
-    const f = inp.files[0]; if (!f) return;
-    if (f.size > 50 * 1024 * 1024) { toast('حجم الملف أكبر من 50 ميجا', true); return; }
+  inp.onchange = () => { const f = inp.files[0]; if (f) brochureUploadFile(p, f, after); };
+  inp.click();
+}
+async function brochureUploadFile(p, f, after) {
+  {
+    if (f.size > 50 * 1024 * 1024) { toast('حجم الملف أكبر من 50 ميجا', true); return false; }
     const ext = (f.name.split('.').pop() || 'pdf').toLowerCase().replace(/[^a-z0-9]/g, '');
     const path = `${p.id}/${Date.now()}.${ext}`;
     toast('جارٍ رفع الكتيّب…');
     const { error } = await sb.storage.from('brochures').upload(path, f, { contentType: f.type || 'application/octet-stream' });
-    if (fail(error)) return;
+    if (fail(error)) return false;
     const old = p.brochure_path;
     const upd = { brochure_path: path, brochure_name: f.name, brochure_updated_at: new Date().toISOString() };
     const { error: e2 } = await sb.from('programs').update(upd).eq('id', p.id);
-    if (fail(e2)) return;
+    if (fail(e2)) return false;
     if (old) await sb.storage.from('brochures').remove([old]);
     Object.assign(p, upd);
     toast('تم رفع الكتيّب');
     after && after();
-  };
-  inp.click();
+  }
 }
 async function brochureRemove(p, after) {
   if (!confirm(`حذف كتيّب «${p.name_ar}»؟`)) return;
@@ -3163,18 +3165,18 @@ async function brochureRemove(p, after) {
   after && after();
 }
 async function viewBrochures(main) {
-  const F = JSON.parse(sessionStorage.getItem('brFilters') || '{"has":"1"}');
-  main.innerHTML = `<div class="head"><h1>📘 كتيبات الدورات</h1></div>
+  const F = JSON.parse(sessionStorage.getItem('brFilters2') || JSON.stringify({ has: isAdmin() ? '' : '1' }));
+  main.innerHTML = `<div class="head"><h1>📘 كتيبات الدورات</h1>${isAdmin() ? '<button class="btn primary" id="brAdd">⬆️ رفع كتيّب</button>' : ''}</div>
     <p class="muted">${isAdmin() ? 'ارفع كتيّبًا واحدًا لكل برنامج. عند رفع نسخة جديدة تُستبدل القديمة تلقائيًا.' : 'ابحث عن البرنامج واضغط «تحميل» في أي وقت. الكتيبات هنا هي النسخة الأحدث دائمًا.'}</p>
     <div class="filters"><input id="q" placeholder="بحث باسم البرنامج" value="${esc(F.q)}">
       <select id="fk">${opts(L.kind, F.kind, 'كل الأنواع')}</select>
       <select id="fd"><option value="">كل الأقسام</option>${[...new Set(S.programs.map(p => p.department))].map(d => `<option ${d === F.dept ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select>
       <select id="fh"><option value="1">التي لها كتيّب</option><option value="0">بدون كتيّب</option><option value="">الكل</option></select></div>
     <div class="grid k4" id="kp"></div><div id="list"></div>`;
-  $('#fh').value = F.has ?? '1';
+  $('#fh').value = F.has ?? '';
   const draw = () => {
     const f = { q: $('#q').value.trim(), kind: $('#fk').value, dept: $('#fd').value, has: $('#fh').value };
-    sessionStorage.setItem('brFilters', JSON.stringify(f));
+    sessionStorage.setItem('brFilters2', JSON.stringify(f));
     const act = S.programs.filter(p => p.active);
     const withB = act.filter(p => p.brochure_path).length;
     $('#kp').innerHTML = `<div class="kpi"><div class="n">${withB}</div><div class="l">برامج لها كتيّب</div></div>
@@ -3199,6 +3201,17 @@ async function viewBrochures(main) {
   $('#q').addEventListener('input', draw);
   $$('.filters select', main).forEach(el => el.addEventListener('change', draw));
   draw();
+  if ($('#brAdd')) $('#brAdd').onclick = () => progPicker(modal('رفع كتيّب دورة أو دبلوم', `
+    <label class="full">الدورة / الدبلوم *<select name="program_id" required>${programOpts(null, '— اختر البرنامج —')}</select></label>
+    <label class="full">ملف الكتيّب * (PDF أو صورة أو Word أو PowerPoint، حتى 50 ميجا)<input type="file" name="br_file" accept=".pdf,.png,.jpg,.jpeg,.pptx,.docx" required></label>
+    <p class="muted full">إذا كان للبرنامج كتيّب سابق فسيُستبدل بالجديد. بعد الرفع يستطيع كل الموظفين تحميله من هذه الصفحة.</p>`,
+  async (f, form) => {
+    const prog = S.programs.find(x => x.id === f.program_id);
+    const file = $('input[name=br_file]', form).files[0];
+    if (!prog || !file) { toast('اختر البرنامج والملف', true); return false; }
+    const ok = await brochureUploadFile(prog, file, draw);
+    if (ok === false) return false;
+  }, 'رفع'));
 }
 
 async function viewPrograms(main) {
