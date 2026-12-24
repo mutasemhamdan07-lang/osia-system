@@ -3145,8 +3145,8 @@ async function brochureUploadFile(p, f, after) {
     if (fail(error)) return false;
     const old = p.brochure_path;
     const upd = { brochure_path: path, brochure_name: f.name, brochure_updated_at: new Date().toISOString() };
-    const { error: e2 } = await sb.from('programs').update(upd).eq('id', p.id);
-    if (fail(e2)) return false;
+    const { error: e2 } = await sb.rpc('set_brochure', { p_program: p.id, p_path: path, p_name: f.name });
+    if (fail(e2)) { await sb.storage.from('brochures').remove([path]); return false; }
     if (old) await sb.storage.from('brochures').remove([old]);
     Object.assign(p, upd);
     toast('تم رفع الكتيّب');
@@ -3158,16 +3158,16 @@ async function brochureRemove(p, after) {
   const { error } = await sb.storage.from('brochures').remove([p.brochure_path]);
   if (fail(error)) return;
   const upd = { brochure_path: null, brochure_name: null, brochure_updated_at: null };
-  const { error: e2 } = await sb.from('programs').update(upd).eq('id', p.id);
+  const { error: e2 } = await sb.rpc('set_brochure', { p_program: p.id, p_path: null, p_name: null });
   if (fail(e2)) return;
   Object.assign(p, upd);
   toast('تم حذف الكتيّب');
   after && after();
 }
 async function viewBrochures(main) {
-  const F = JSON.parse(sessionStorage.getItem('brFilters2') || JSON.stringify({ has: isAdmin() ? '' : '1' }));
-  main.innerHTML = `<div class="head"><h1>📘 كتيبات الدورات</h1>${isAdmin() ? '<button class="btn primary" id="brAdd">⬆️ رفع كتيّب</button>' : ''}</div>
-    <p class="muted">${isAdmin() ? 'ارفع كتيّبًا واحدًا لكل برنامج. عند رفع نسخة جديدة تُستبدل القديمة تلقائيًا.' : 'ابحث عن البرنامج واضغط «تحميل» في أي وقت. الكتيبات هنا هي النسخة الأحدث دائمًا.'}</p>
+  const F = JSON.parse(sessionStorage.getItem('brFilters2') || JSON.stringify({ has: canVerify() ? '' : '1' }));
+  main.innerHTML = `<div class="head"><h1>📘 كتيبات الدورات</h1>${canVerify() ? '<button class="btn primary" id="brAdd">⬆️ رفع كتيّب</button>' : ''}</div>
+    <p class="muted">${canVerify() ? 'ارفع كتيّبًا واحدًا لكل برنامج. عند رفع نسخة جديدة تُستبدل القديمة تلقائيًا.' : 'ابحث عن البرنامج واضغط «تحميل» في أي وقت. الكتيبات هنا هي النسخة الأحدث دائمًا.'}</p>
     <div class="filters"><input id="q" placeholder="بحث باسم البرنامج" value="${esc(F.q)}">
       <select id="fk">${opts(L.kind, F.kind, 'كل الأنواع')}</select>
       <select id="fd"><option value="">كل الأقسام</option>${[...new Set(S.programs.map(p => p.department))].map(d => `<option ${d === F.dept ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select>
@@ -3190,7 +3190,7 @@ async function viewBrochures(main) {
       { t: 'القسم', f: r => esc(r.department) },
       { t: 'آخر تحديث', f: r => r.brochure_updated_at ? esc(fdt(r.brochure_updated_at)) : '<span class="muted">لا يوجد كتيّب</span>' },
       { t: '', f: r => (r.brochure_path ? `<button class="btn sm green" data-dl="${r.id}">⬇️ تحميل</button> <button class="btn sm" data-op="${r.id}">👁️ عرض</button>` : '') +
-          (isAdmin() ? ` <button class="btn sm ${r.brochure_path ? '' : 'primary'}" data-up="${r.id}">${r.brochure_path ? '🔁 استبدال' : '⬆️ رفع كتيّب'}</button>${r.brochure_path ? ` <button class="btn sm danger" data-rm="${r.id}">حذف</button>` : ''}` : '') }
+          (canVerify() ? ` <button class="btn sm ${r.brochure_path ? '' : 'primary'}" data-up="${r.id}">${r.brochure_path ? '🔁 استبدال' : '⬆️ رفع كتيّب'}</button>${r.brochure_path ? ` <button class="btn sm danger" data-rm="${r.id}">حذف</button>` : ''}` : '') }
     ], rows);
     const P = id => S.programs.find(p => p.id === id);
     $$('[data-dl]', main).forEach(b => b.onclick = () => brochureDownload(P(b.dataset.dl)));
