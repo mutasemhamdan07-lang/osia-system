@@ -720,8 +720,10 @@ async function viewLead(main, id) {
   };
   if ($('#del')) $('#del').onclick = async () => {
     if (!confirm('حذف العميل وكل متابعاته نهائيًا؟')) return;
-    const { error } = await sb.from('leads').delete().eq('id', id);
-    if (!fail(error)) { toast('تم الحذف'); location.hash = '#/leads'; }
+    const { error, count } = await sb.from('leads').delete({ count: 'exact' }).eq('id', id);
+    if (fail(error)) return;
+    if (!count) return toast('الحذف مسموح للإدارة فقط', true);
+    toast('تم الحذف'); location.hash = '#/leads';
   };
   $('#fuForm').addEventListener('submit', async e => {
     e.preventDefault();
@@ -832,9 +834,19 @@ async function viewEnrollments(main) {
         { t: 'المتبقي', num: true, f: r => money(r.balance) },
         { t: 'المتأخر', num: true, f: r => Number(r.overdue) > 0 ? `<span class="badge b-bad">${money(r.overdue)}</span>` : '—' },
         { t: 'البائع', f: r => esc(staffName(r.seller_id)) },
-        { t: '', f: r => Number(r.overdue) > 0 ? waBtn(r.lead.phone, fillTpl('wa_payment_reminder', { name: r.lead.full_name, amount: r.overdue, program: progName(r.program_id), due: fdate(r.next_due_date) }), 'تذكير') : '' }
+        { t: '', f: r => (Number(r.overdue) > 0 ? waBtn(r.lead.phone, fillTpl('wa_payment_reminder', { name: r.lead.full_name, amount: r.overdue, program: progName(r.program_id), due: fdate(r.next_due_date) }), 'تذكير') : '') +
+            (isAdmin() ? ` <button class="btn sm danger" data-delen="${r.enrollment_id}" title="حذف التسجيل">🗑️ حذف</button>` : '') }
       ], rows, r => '#/enrollment/' + r.enrollment_id);
     bindRowLinks($('#list'));
+    $$('[data-delen]', $('#list')).forEach(b => b.onclick = async e => {
+      e.preventDefault(); e.stopPropagation();
+      const r = rows.find(x => x.enrollment_id === b.dataset.delen);
+      if (!confirm(`حذف تسجيل «${r.lead.full_name}» (${r.invoice_no}) مع أقساطه ودفعاته نهائيًا؟ لا يمكن التراجع.`)) return;
+      const { error, count } = await sb.from('enrollments').delete({ count: 'exact' }).eq('id', r.enrollment_id);
+      if (fail(error)) return;
+      if (!count) return toast('الحذف مسموح للإدارة فقط', true);
+      toast('تم حذف التسجيل'); load();
+    });
   };
   let timer;
   $('#q').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 350); });
@@ -953,8 +965,10 @@ async function viewEnrollment(main, id) {
   });
   if ($('#del')) $('#del').onclick = async () => {
     if (!confirm('حذف التسجيل مع أقساطه ودفعاته نهائيًا؟')) return;
-    const { error } = await sb.from('enrollments').delete().eq('id', id);
-    if (!fail(error)) { toast('تم الحذف'); location.hash = '#/enrollments'; }
+    const { error, count } = await sb.from('enrollments').delete({ count: 'exact' }).eq('id', id);
+    if (fail(error)) return;
+    if (!count) return toast('الحذف مسموح للإدارة فقط', true);
+    toast('تم الحذف'); location.hash = '#/enrollments';
   };
 }
 
