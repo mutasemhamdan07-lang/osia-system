@@ -2137,7 +2137,7 @@ function trCollect(t, accs) {
   const others = accs.filter(a => a.active && a.id !== t.account_id && a.kind !== 'cash');
   const net = Math.round(jod(t.net_usd) * 100) / 100;
   modal(`تم سحب الحوالة ${t.ref_no}`, `
-    <p class="full">${esc(t.receiver_name || '')} — الصافي <b>${jodN(net)}</b> دينار. سيُسجَّل أنها سُحبت الآن.</p>
+    <p class="full">${esc(t.receiver_name || '')} — الصافي <b>${jodN(net)}</b>. سيُسجَّل أنها سُحبت الآن.</p>
     <label class="full">أين وضعت المبلغ؟ (لتحديث رصيد الحسابات)<select name="to">
       <option value="">لا شيء — فقط علّمها «تم السحب»</option>
       ${cash.concat(others).map((a, i) => `<option value="${a.id}" ${i === 0 && cash.length ? 'selected' : ''}>${esc(a.name)} (${esc(ACC_KIND[a.kind] || '')})</option>`).join('')}
@@ -2324,7 +2324,7 @@ async function viewTransfers(main) {
       <div class="kpi green"><div class="n">${jodTxt(sum(trs, 'amount_usd'))}</div><div class="l">مجموع الوارد في الفترة (${trs.length} حوالة)</div></div>
       <div class="kpi red"><div class="n">${jodTxt(sum(trs, 'fee_usd'))}</div><div class="l">عمولات الحوالات</div></div>
       <div class="kpi"><div class="n">${jodTxt(sum(trs, 'net_usd'))}</div><div class="l">الصافي بعد العمولات</div></div>
-      <div class="kpi ${(pendAll || []).length ? 'orange' : 'green'}" id="kPend" style="cursor:pointer"><div class="n">${(pendAll || []).length}</div><div class="l">⏳ بانتظار السحب من الصرّاف (${jodN((pendAll || []).reduce((s, x) => s + jod(Number(x.amount_usd) - Number(x.fee_usd)), 0))} دينار) — كل الفترات</div></div>
+      <div class="kpi ${(pendAll || []).length ? 'orange' : 'green'}" id="kPend" style="cursor:pointer"><div class="n">${(pendAll || []).length}</div><div class="l">⏳ بانتظار السحب من الصرّاف (${jodN((pendAll || []).reduce((s, x) => s + jod(Number(x.amount_usd) - Number(x.fee_usd)), 0))}) — كل الفترات</div></div>
       <div class="kpi ${unm.length ? 'orange' : ''}"><div class="n">${unm.length}</div><div class="l">حوالات لم تُربط بطالب (${jodTxt(unm.reduce((s, t) => s + Number(t.amount_usd) - Number(t.matched_usd), 0))})</div></div>
     </div>
     <div id="tBody"></div>`;
