@@ -294,3 +294,15 @@ input:focus,select:focus,textarea:focus{outline:2px solid #b8d3f2;border-color:v
 .bar span{display:block;height:100%;background:#f0a83a}
 .bar span.full{background:#3fbf7f}
 .b-orange{background:#fff1dd;color:#b26200}
+
+/* جدول الدورات الشهري */
+.cal { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; }
+.cal-h, .cal-g { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.cal-h div { background: #1E2D56; color: #fff; text-align: center; padding: 8px 4px; font-size: 13px; font-weight: 600; }
+.cal-c { min-height: 96px; border-left: 1px solid #eef2f7; border-top: 1px solid #eef2f7; padding: 4px; overflow: hidden; }
+.cal-c.empty { background: #f8fafc; }
+.cal-c.today { background: #fffbeb; }
+.cal-d { font-size: 12px; color: #64748b; font-weight: 700; margin-bottom: 3px; }
+.cal-e { display: block; font-size: 11.5px; line-height: 1.35; background: #f1f5f9; border-right: 4px solid #2563eb; border-radius: 4px; padding: 2px 4px; margin-bottom: 3px; color: #0f172a; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cal-e:hover { background: #e2e8f0; }
+@media (max-width: 760px) { .cal-c { min-height: 70px; } .cal-e { font-size: 10px; white-space: normal; } .cal-h div { font-size: 11px; } }

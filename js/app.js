@@ -269,6 +269,7 @@ const NAV = [
   { h: '#/daily', t: 'تقريري اليومي', i: '💬' },
   { h: '#/enrollments', t: 'التسجيلات والدفعات', i: '💳' },
   { h: '#/certificates', t: 'الشهادات', i: '🎓', ops: true },
+  { h: '#/schedule', t: 'جدول الدورات الشهري', i: '🗓️' },
   { h: '#/cohorts', t: 'الدفعات وقوائم الانتظار', i: '📅' },
   { h: '#/programs', t: 'البرامج', i: '📚' },
   { h: '#/brochures', t: 'كتيبات الدورات', i: '📘' },
@@ -330,6 +331,7 @@ const ROUTES = [
   [/^#\/certificates$/, viewCertificates],
   [/^#\/cohorts$/, viewCohorts],
   [/^#\/cohort\/([\w-]+)$/, viewCohort],
+  [/^#\/schedule$/, (m) => viewSchedule(m)],
   [/^#\/programs$/, viewPrograms],
   [/^#\/brochures$/, viewBrochures],
   [/^#\/admin\/reports$/, viewReports, true],
@@ -2966,28 +2968,145 @@ async function viewTrainerDues(main) {
    4) الدفعات (الشُّعب) وقوائم الانتظار
    --------------------------------------------------------------------- */
 function cohortForm(c = {}) {
-  modal(c.id ? 'تعديل الدفعة' : 'دفعة جديدة', `
+  const dw = c.days_of_week || [];
+  const form = modal(c.id ? 'تعديل الدفعة' : 'دفعة جديدة', `
     <label class="full">البرنامج *<select name="program_id" required>${programOpts(c.program_id)}</select></label>
     <label>اسم الدفعة<input name="title" placeholder="مثال: دفعة فبراير 2027" value="${esc(c.title)}"></label>
     <label>تاريخ البدء<input type="date" name="start_date" value="${esc(c.start_date)}"></label>
-    <label>المواعيد<input name="schedule_text" placeholder="السبت والثلاثاء 6-9 مساءً" value="${esc(c.schedule_text)}"></label>
+    <div class="full"><div style="margin-bottom:4px">أيام الدوام</div>${[6, 0, 1, 2, 3, 4, 5].map(d => `<label class="chk" style="display:inline-flex;margin-left:12px"><input type="checkbox" name="day_${d}" ${dw.includes(d) ? 'checked' : ''}> ${WDAYS[d]}</label>`).join('')}</div>
+    <label>من الساعة<input type="time" name="time_from" value="${esc((c.time_from || '').slice(0, 5))}"></label>
+    <label>إلى الساعة<input type="time" name="time_to" value="${esc((c.time_to || '').slice(0, 5))}"></label>
+    <label>عدد الجلسات (المحاضرات)<input type="number" min="1" name="sessions_count" value="${esc(c.sessions_count)}"></label>
+    <label>مجموع الساعات<input type="number" step="any" name="total_hours" value="${esc(c.total_hours)}"></label>
+    <div class="full ok-box" id="schCalc" style="margin:0">اختر تاريخ البدء والأيام والساعات وعدد الجلسات، فيُحسب تاريخ الانتهاء ومجموع الساعات تلقائيًا.</div>
+    <label>المواعيد (نص إضافي)<input name="schedule_text" placeholder="مثال: بتوقيت الأردن" value="${esc(c.schedule_text)}"></label>
     <label>المدرب<input name="trainer_name" value="${esc(c.trainer_name)}"></label>
     <label>أجر اليوم التدريبي ($)<input type="number" step="any" name="trainer_day_rate" value="${esc(c.trainer_day_rate)}"></label>
     <label>عدد الأيام التدريبية<input type="number" name="training_days" value="${esc(c.training_days)}"></label>
-    <label>تاريخ نهاية الدورة (لموعد دفع المدرب)<input type="date" name="end_date" value="${esc(c.end_date)}"></label>
+    <label>تاريخ الانتهاء<input type="date" name="end_date" value="${esc(c.end_date)}"></label>
     <label>الحد الأدنى للطلاب<input type="number" name="min_students" value="${esc(c.min_students || 5)}"></label>
     <label>العدد المستهدف<input type="number" name="target_students" value="${esc(c.target_students || 10)}"></label>
     <label>الحالة<select name="status">${opts(L.cohort, c.status || 'collecting')}</select></label>
     <label>رابط جروب الواتساب<input name="whatsapp_group" dir="ltr" value="${esc(c.whatsapp_group)}"></label>
     <label class="full">ملاحظات<textarea name="notes">${esc(c.notes)}</textarea></label>`,
   async f => {
-    ['trainer_day_rate', 'training_days', 'min_students', 'target_students'].forEach(k => { if (f[k] !== null) f[k] = Number(f[k]); });
+    f.days_of_week = [0, 1, 2, 3, 4, 5, 6].filter(d => f['day_' + d]);
+    [0, 1, 2, 3, 4, 5, 6].forEach(d => delete f['day_' + d]);
+    if (!f.days_of_week.length) f.days_of_week = null;
+    ['trainer_day_rate', 'training_days', 'min_students', 'target_students', 'sessions_count', 'total_hours'].forEach(k => { if (f[k] !== null && f[k] !== undefined) f[k] = Number(f[k]); });
     const q = c.id ? sb.from('cohorts').update(f).eq('id', c.id) : sb.from('cohorts').insert(f).select('id').single();
     const { data, error } = await q;
     if (fail(error)) return false;
     toast('تم الحفظ');
-    c.id ? route() : (location.hash = '#/cohort/' + data.id);
+    c.id || location.hash === '#/schedule' ? route() : (location.hash = '#/cohort/' + data.id);
   });
+  const val = n => $(`[name=${n}]`, form).value;
+  const recalc = () => {
+    const days = [0, 1, 2, 3, 4, 5, 6].filter(d => $(`[name=day_${d}]`, form).checked);
+    const x = { start_date: val('start_date'), days_of_week: days, sessions_count: Number(val('sessions_count')) || 0, time_from: val('time_from'), time_to: val('time_to') };
+    const hp = sessHours(x);
+    const box = $('#schCalc', form);
+    if (!x.start_date || !days.length || !x.sessions_count) { box.textContent = 'اختر تاريخ البدء والأيام وعدد الجلسات، فيُحسب تاريخ الانتهاء ومجموع الساعات تلقائيًا.'; return; }
+    const ds = cohortSessions(x);
+    const end = ds[ds.length - 1];
+    $('[name=end_date]', form).value = end;
+    if (hp) $('[name=total_hours]', form).value = Math.round(hp * x.sessions_count * 10) / 10;
+    box.innerHTML = `${x.sessions_count} جلسة (${days.map(d => WDAYS[d]).join('، ')})${hp ? ` × ${hp} ساعة = <b>${Math.round(hp * x.sessions_count * 10) / 10} ساعة</b>` : ''}. أول جلسة ${esc(ds[0])}، وآخر جلسة <b>${esc(end)}</b>.`;
+  };
+  ['start_date', 'sessions_count', 'time_from', 'time_to', ...[0, 1, 2, 3, 4, 5, 6].map(d => 'day_' + d)].forEach(n => $(`[name=${n}]`, form).addEventListener('change', recalc));
+  $('[name=sessions_count]', form).addEventListener('input', recalc);
+  if (c.id && dw.length && c.sessions_count) recalc();
+  return form;
+}
+
+/* ---------------------------------------------------------------------
+   جدول الدورات الشهري: الأيام والساعات وتاريخ البدء والانتهاء
+   --------------------------------------------------------------------- */
+const WDAYS = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+const sessHours = c => {
+  if (!c.time_from || !c.time_to) return 0;
+  const [h1, m1] = c.time_from.split(':').map(Number), [h2, m2] = c.time_to.split(':').map(Number);
+  let d = (h2 * 60 + m2) - (h1 * 60 + m1); if (d <= 0) d += 1440;
+  return Math.round(d / 6) / 10;
+};
+// تواريخ الجلسات: من تاريخ البدء على أيام الدوام حتى يكتمل عدد الجلسات (أو حتى تاريخ الانتهاء)
+function cohortSessions(c) {
+  const days = c.days_of_week || [];
+  if (!c.start_date || !days.length) return c.start_date ? [c.start_date] : [];
+  const out = []; let d = c.start_date;
+  for (let i = 0; i < 800 && out.length < 400; i++, d = addDays(d, 1)) {
+    if (c.sessions_count && out.length >= c.sessions_count) break;
+    if (!c.sessions_count && c.end_date && d > c.end_date) break;
+    if (!c.sessions_count && !c.end_date && out.length >= 1) break;
+    if (days.includes(new Date(d + 'T12:00:00').getDay())) out.push(d);
+  }
+  return out;
+}
+async function viewSchedule(main) {
+  const ym = S.schedYm || (S.schedYm = today().slice(0, 7));
+  const m1 = ym + '-01';
+  const nextM = addDays(addDays(m1, 31).slice(0, 8) + '01', 0);
+  const mEnd = addDays(nextM, -1);
+  const [{ data: cs, error }, { data: stats }] = await Promise.all([
+    sb.from('cohorts').select('*').neq('status', 'cancelled').lte('start_date', mEnd).order('start_date'),
+    sb.from('cohort_stats').select('cohort_id,enrolled,paying')
+  ]);
+  if (fail(error)) return;
+  const sm = Object.fromEntries((stats || []).map(x => [x.cohort_id, x]));
+  const rows = (cs || []).map(c => ({ ...c, _s: cohortSessions(c) })).map(c => ({ ...c, _end: c.end_date || c._s[c._s.length - 1] || c.start_date }))
+    .filter(c => c._end >= m1);
+  const can = canVerify();
+  const COLORS = ['#2563eb', '#16a34a', '#d97706', '#9333ea', '#dc2626', '#0891b2', '#db2777', '#4d7c0f', '#7c3aed', '#b45309'];
+  rows.forEach((c, i) => { c._color = COLORS[i % COLORS.length]; c._h = sessHours(c); });
+  const inMonth = c => c._s.filter(d => d >= m1 && d <= mEnd);
+  const monthHours = rows.reduce((t, c) => t + inMonth(c).length * c._h, 0);
+  const starting = rows.filter(c => c.start_date >= m1 && c.start_date <= mEnd).length;
+  const ending = rows.filter(c => c._end >= m1 && c._end <= mEnd).length;
+  const missing = rows.filter(c => !(c.days_of_week || []).length || !c.time_from || !c.time_to || !(c.end_date || c.sessions_count));
+  const monthName = new Date(m1 + 'T12:00:00').toLocaleDateString('ar', { month: 'long', year: 'numeric' });
+  // شبكة التقويم (الأسبوع يبدأ السبت)
+  const byDay = {};
+  rows.forEach(c => inMonth(c).forEach(d => (byDay[d] ||= []).push(c)));
+  const firstDow = (new Date(m1 + 'T12:00:00').getDay() + 1) % 7;
+  let cells = '';
+  for (let i = 0; i < firstDow; i++) cells += '<div class="cal-c empty"></div>';
+  for (let d = m1; d <= mEnd; d = addDays(d, 1)) {
+    const list = (byDay[d] || []).sort((a, b) => String(a.time_from).localeCompare(String(b.time_from)));
+    cells += `<div class="cal-c ${d === today() ? 'today' : ''}"><div class="cal-d">${Number(d.slice(8))}</div>${list.map(c =>
+      `<a class="cal-e" href="#/cohort/${c.id}" style="border-right-color:${c._color}" title="${esc(progName(c.program_id))}">${c.time_from ? `<b dir="ltr">${esc(c.time_from.slice(0, 5))}</b> ` : ''}${esc(progName(c.program_id))}${c.start_date === d ? ' 🚀' : ''}${c._end === d ? ' 🏁' : ''}</a>`).join('')}</div>`;
+  }
+  main.innerHTML = `<div class="head"><h1>🗓️ جدول الدورات الشهري</h1>
+    <div class="actions"><button class="btn" id="mPrev">→ الشهر السابق</button><input type="month" id="mPick" value="${esc(ym)}"><button class="btn" id="mNext">الشهر التالي ←</button>
+    ${can ? '<button class="btn primary" id="add">+ دورة / دبلوم في الجدول</button>' : ''}</div></div>
+    <div class="grid k4" style="margin-bottom:12px">
+      <div class="kpi"><div class="n">${rows.length}</div><div class="l">دورات ودبلومات تعمل في ${esc(monthName)}</div></div>
+      <div class="kpi green"><div class="n">${starting}</div><div class="l">تبدأ هذا الشهر 🚀</div></div>
+      <div class="kpi orange"><div class="n">${ending}</div><div class="l">تنتهي هذا الشهر 🏁</div></div>
+      <div class="kpi"><div class="n">${Math.round(monthHours * 10) / 10}</div><div class="l">ساعات تدريب هذا الشهر</div></div>
+    </div>
+    ${can && missing.length ? `<div class="warn">${missing.length} دفعة ينقصها الأيام أو الساعات أو عدد الجلسات، فلا تظهر كاملة في التقويم: ${missing.map(c => `<a href="#" data-ed="${c.id}">${esc(progName(c.program_id))}</a>`).join('، ')}</div>` : ''}
+    <div class="cal"><div class="cal-h">${[6, 0, 1, 2, 3, 4, 5].map(d => `<div>${WDAYS[d]}</div>`).join('')}</div><div class="cal-g">${cells}</div></div>
+    <h2 style="margin-top:20px">تفاصيل الدورات في ${esc(monthName)}</h2>
+    ${table([
+      { t: 'البرنامج', f: c => `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${c._color};margin-left:6px"></span>${esc(progName(c.program_id))}${c.title ? `<br><span class="muted">${esc(c.title)}</span>` : ''}` },
+      { t: 'النوع', f: c => esc(L.kind[(S.programs.find(p => p.id === c.program_id) || {}).kind] || '') },
+      { t: 'الأيام', f: c => (c.days_of_week || []).length ? esc(c.days_of_week.map(d => WDAYS[d]).join('، ')) : '<span class="muted">—</span>' },
+      { t: 'الساعة', f: c => c.time_from ? `<span dir="ltr">${esc(c.time_from.slice(0, 5))} – ${esc((c.time_to || '').slice(0, 5))}</span>` : '<span class="muted">—</span>' },
+      { t: 'الجلسات', num: true, f: c => c.sessions_count || (c._s.length > 1 ? c._s.length : '—') },
+      { t: 'مجموع الساعات', num: true, f: c => c.total_hours || (c._h && c._s.length > 1 ? Math.round(c._h * c._s.length * 10) / 10 : '—') },
+      { t: 'البدء', f: c => esc(c.start_date || '—') },
+      { t: 'الانتهاء', f: c => esc(c._end || '—') },
+      { t: 'المدرب', f: c => esc(c.trainer_name || '—') },
+      { t: 'الحالة', f: c => badge(L.cohort, c.status) },
+      { t: 'الطلاب', num: true, f: c => (sm[c.id] || {}).enrolled || 0 },
+      { t: '', f: c => can ? `<button class="btn sm" data-ed="${c.id}">تعديل</button>` : '' }
+    ], rows)}`;
+  const go = v => { S.schedYm = v; route(); };
+  $('#mPick').onchange = e => e.target.value && go(e.target.value);
+  $('#mPrev').onclick = () => go(addDays(m1, -1).slice(0, 7));
+  $('#mNext').onclick = () => go(nextM.slice(0, 7));
+  if ($('#add')) $('#add').onclick = () => cohortForm({ start_date: m1 > today() ? m1 : today(), status: 'scheduled' });
+  $$('[data-ed]', main).forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); cohortForm(rows.find(c => c.id === b.dataset.ed)); });
 }
 
 async function viewCohorts(main) {
@@ -3005,7 +3124,7 @@ async function viewCohorts(main) {
   const demandRows = Object.entries(demand).map(([pid, n]) => ({ pid, n })).sort((a, b) => b.n - a.n);
   main.innerHTML = `<div class="head"><h1>الدفعات وقوائم الانتظار</h1>
     <div class="actions"><select id="show"><option value="open">الدفعات المفتوحة</option><option value="all">كل الدفعات</option></select>
-    <button class="btn primary" id="add">+ دفعة جديدة</button></div></div>
+    ${canVerify() ? '<button class="btn primary" id="add">+ دفعة جديدة</button>' : ''}</div></div>
     <div class="ok-box">الفكرة: اجمع المهتمين في قائمة انتظار لكل برنامج، ولا تحدد موعد البدء وتطلق الإعلان إلا عند اقتراب العدد من الحد الأدنى.</div>
     ${table([
       { t: 'البرنامج', f: r => esc(progName(r.program_id)) },
@@ -3027,7 +3146,7 @@ async function viewCohorts(main) {
     ], demandRows)}`;
   $('#show').value = show;
   $('#show').onchange = e => { sessionStorage.setItem('cohortShow', e.target.value); route(); };
-  $('#add').onclick = () => cohortForm();
+  if ($('#add')) $('#add').onclick = () => cohortForm();
   $$('[data-prog]', main).forEach(a => a.onclick = () => sessionStorage.setItem('leadFilters', JSON.stringify({ program: a.dataset.prog, status: 'open' })));
 }
 
@@ -3050,7 +3169,7 @@ async function viewCohort(main, id) {
   const trainerCost = (Number(c.trainer_day_rate) || 0) * (Number(c.training_days) || 0);
   const startMsg = r => fillTpl('wa_cohort_start', { name: r.full_name, program: pn, date: c.start_date || '' });
   main.innerHTML = `<div class="head"><h1>${esc(pn)} — ${esc(c.title || '')} ${badge(L.cohort, c.status)}</h1>
-    <div class="actions"><button class="btn" id="edit">تعديل</button>${c.whatsapp_group ? `<a class="btn wa" target="_blank" rel="noopener" href="${esc(c.whatsapp_group)}">جروب الواتساب</a>` : ''}</div></div>
+    <div class="actions">${canVerify() ? '<button class="btn" id="edit">تعديل</button>' : ''}${c.whatsapp_group ? `<a class="btn wa" target="_blank" rel="noopener" href="${esc(c.whatsapp_group)}">جروب الواتساب</a>` : ''}</div></div>
     <div class="grid k4">
       <div class="kpi"><div class="n">${esc(c.start_date || 'غير محدد')}</div><div class="l">تاريخ البدء — ${esc(c.schedule_text || '')}</div></div>
       <div class="kpi orange"><div class="n">${s.waiting || 0}</div><div class="l">بالانتظار</div></div>
@@ -3084,7 +3203,7 @@ async function viewCohort(main, id) {
       { t: '', f: r => `<button class="btn sm primary" data-in="${r.id}">ضمّ لهذه الدفعة</button>` }
     ], pool || [], r => '#/lead/' + r.id)}
     ${c.notes ? `<div class="card" style="margin-top:12px;white-space:pre-wrap">${esc(c.notes)}</div>` : ''}`;
-  $('#edit').onclick = () => cohortForm(c);
+  if ($('#edit')) $('#edit').onclick = () => cohortForm(c);
   $$('[data-in]', main).forEach(b => b.onclick = async () => {
     const { error } = await sb.from('leads').update({ cohort_id: id, status: 'waiting', updated_at: new Date().toISOString() }).eq('id', b.dataset.in);
     if (!fail(error)) route();
