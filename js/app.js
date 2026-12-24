@@ -14,6 +14,8 @@ if (!CFG.SUPABASE_URL || CFG.SUPABASE_URL.includes('YOUR-PROJECT') || CFG.SUPABA
   return;
 }
 
+// هل فُتح النظام من رابط «نسيت كلمة المرور» في البريد؟ (نقرأه قبل أن تمسحه مكتبة Supabase من الرابط)
+let PW_RECOVERY = /type=recovery/.test(location.hash + location.search);
 const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY);
 const S = { user: null, me: null, programs: [], staff: [], settings: {} };
 
@@ -251,8 +253,21 @@ function renderLogin(msg) {
     <form id="lf"><label>البريد الإلكتروني<input name="email" type="email" required autocomplete="username"></label>
     <label>كلمة المرور<input name="password" id="lpw" type="password" required autocomplete="current-password"></label>
     <label class="chk"><input type="checkbox" id="showpw"> إظهار كلمة المرور</label>
-    <button class="btn primary" type="submit">دخول</button></form></div>`;
+    <button class="btn primary" type="submit">دخول</button></form>
+    <p style="margin-top:14px;text-align:center"><a href="#" id="forgot">نسيت كلمة المرور؟</a></p></div>`;
   $('#showpw').onchange = e => { $('#lpw').type = e.target.checked ? 'text' : 'password'; };
+  $('#forgot').onclick = e => {
+    e.preventDefault();
+    const typed = $('#lf [name=email]').value.trim();
+    modal('نسيت كلمة المرور', `
+      <p class="muted full">اكتب بريدك الذي تدخل به النظام، وسيصلك رابط لاختيار كلمة مرور جديدة. إن لم تجده خلال دقائق فافتح مجلد الرسائل غير المرغوبة (Spam).</p>
+      <label class="full">البريد الإلكتروني<input type="email" name="email" required dir="ltr" value="${esc(typed)}"></label>`,
+    async f => {
+      const { error } = await sb.auth.resetPasswordForEmail(String(f.email).trim().toLowerCase(), { redirectTo: location.origin + location.pathname });
+      if (error) { toast(/rate|seconds|limit/i.test(error.message) ? 'طلبات كثيرة. انتظر دقيقة ثم حاول مرة أخرى.' : 'تعذر الإرسال: ' + error.message, true); return false; }
+      toast('أرسلنا الرابط إلى بريدك. افتحه من نفس الجهاز.');
+    }, 'أرسل الرابط');
+  };
   $('#lf').addEventListener('submit', async e => {
     e.preventDefault();
     const f = formData(e.target);
@@ -314,6 +329,11 @@ function shell() {
     if (error) { toast(/different|same/i.test(error.message) ? 'اختر كلمة مرور مختلفة عن الحالية' : 'تعذر التغيير: ' + error.message, true); return false; }
     toast('تم تغيير كلمة المرور');
   });
+  if (PW_RECOVERY) {
+    PW_RECOVERY = false;
+    $('#chpass').click();
+    toast('اختر كلمة مرور جديدة ثم اضغط «حفظ»');
+  }
 }
 
 /* ---------------------------------------------------------------------
@@ -3917,6 +3937,9 @@ function viewConsultSources(main) {
   $('#ss').onchange = drawQ; $('#city').oninput = drawQ; drawQ();
 }
 
-sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT') { S.me = null; } });
+sb.auth.onAuthStateChange((ev) => {
+  if (ev === 'SIGNED_OUT') { S.me = null; }
+  if (ev === 'PASSWORD_RECOVERY') { PW_RECOVERY = true; if (S.me && $('#chpass')) { PW_RECOVERY = false; $('#chpass').click(); } }
+});
 boot();
 })();
