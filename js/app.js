@@ -1213,6 +1213,7 @@ async function viewAdAccounts(main) {
     <div class="grid k4" style="margin-bottom:12px">
       <div class="kpi"><div class="n">${money(sum(act, 'daily_spend'))}</div><div class="l">الصرف اليومي لكل الحسابات الفعّالة</div></div>
       <div class="kpi green"><div class="n">${money(sum(act, 'balance'))}</div><div class="l">مجموع الأرصدة المتبقية</div></div>
+      ${sum(rows, 'debt') > 0 ? `<div class="kpi red"><div class="n">${money(sum(rows, 'debt'))}</div><div class="l">مجموع المبالغ المدينة على الحسابات</div></div>` : ''}
       <div class="kpi ${low.length ? 'red' : ''}"><div class="n">${low.length}</div><div class="l">حسابات رصيدها يكفي أقل من 3 أيام</div></div>
       <div class="kpi orange"><div class="n">${money(monthSpend)}</div><div class="l">الصرف المسجّل هذا الشهر</div></div>
     </div>
@@ -1222,6 +1223,7 @@ async function viewAdAccounts(main) {
       { t: 'الدورة / الدبلوم الحالي', f: r => esc(r.program_id ? progName(r.program_id) : '—') },
       { t: 'الصرف اليومي', num: true, f: r => money(r.daily_spend) },
       { t: 'الرصيد المتبقي', num: true, f: r => money(r.balance) },
+      { t: 'مبلغ مدين', num: true, f: r => Number(r.debt) > 0 ? `<b style="color:#dc2626">${money(r.debt)}</b>` : '<span class="muted">—</span>' },
       { t: 'يكفي لمدة', f: left },
       { t: 'آخر تحديث', f: r => ago(r.updated_at) },
       { t: 'ملاحظات', f: r => esc(r.notes || '') },
@@ -1362,9 +1364,10 @@ async function viewAdAccounts(main) {
     <label class="full">الدورة / الدبلوم<select name="program_id">${programOpts(null, '— لا شيء الآن —')}</select></label>
     <label>الصرف اليومي ($)<input type="number" step="any" min="0" name="daily_spend" value="0"></label>
     <label>الرصيد الحالي ($)<input type="number" step="any" name="balance" value="0"></label>
+    <label>مبلغ مدين على الحساب ($)<input type="number" step="any" min="0" name="debt" value="0"></label>
     <label class="full">ملاحظات<textarea name="notes"></textarea></label>`,
   async f => {
-    f.daily_spend = Number(f.daily_spend || 0); f.balance = Number(f.balance || 0);
+    f.daily_spend = Number(f.daily_spend || 0); f.balance = Number(f.balance || 0); f.debt = Number(f.debt || 0);
     const { error } = await sb.from('ad_accounts').insert(f);
     if (fail(error)) return false;
     toast('تمت إضافة الحساب'); route();
@@ -1376,17 +1379,18 @@ async function viewAdAccounts(main) {
       <label class="full">الدورة / الدبلوم الذي يعلن عنه الآن<select name="program_id">${programOpts(r.program_id, '— لا شيء الآن —')}</select></label>
       <label>الصرف اليومي ($) *<input type="number" step="any" min="0" name="daily_spend" required value="${esc(r.daily_spend)}"></label>
       <label>الرصيد المتبقي ($) *<input type="number" step="any" name="balance" required value="${esc(r.balance)}"></label>
+      <label>مبلغ مدين على الحساب ($)<input type="number" step="any" min="0" name="debt" value="${esc(r.debt || 0)}"></label>
       <label>تاريخ التسجيل<input type="date" name="log_date" value="${esc(today())}"></label>
       <label class="full">ملاحظات<textarea name="notes">${esc(r.notes || '')}</textarea></label>`,
     async f => {
-      const daily_spend = Number(f.daily_spend || 0), balance = Number(f.balance || 0);
+      const daily_spend = Number(f.daily_spend || 0), balance = Number(f.balance || 0), debt = Number(f.debt || 0);
       const { error: e1 } = await sb.from('ad_accounts').update({
-        program_id: f.program_id, daily_spend, balance, notes: f.notes,
+        program_id: f.program_id, daily_spend, balance, debt, notes: f.notes,
         updated_at: new Date().toISOString(), updated_by: S.me.id
       }).eq('id', r.id);
       if (fail(e1)) return false;
       const { error: e2 } = await sb.from('ad_account_log').upsert({
-        account_id: r.id, log_date: f.log_date || today(), program_id: f.program_id, daily_spend, balance, notes: f.notes
+        account_id: r.id, log_date: f.log_date || today(), program_id: f.program_id, daily_spend, balance, debt, notes: f.notes
       }, { onConflict: 'account_id,log_date' });
       if (fail(e2)) return false;
       toast('تم التحديث'); route();
@@ -1424,6 +1428,7 @@ async function viewAdAccounts(main) {
         { t: 'البرنامج', f: x => esc(x.program_id ? progName(x.program_id) : '—') },
         { t: 'الصرف اليومي', num: true, f: x => money(x.daily_spend) },
         { t: 'الرصيد', num: true, f: x => money(x.balance) },
+        { t: 'مدين', num: true, f: x => Number(x.debt) > 0 ? money(x.debt) : '—' },
         { t: 'ملاحظات', f: x => esc(x.notes || '') }
       ], h)}</div>`, () => true, 'إغلاق');
     $('[data-close]', form).remove();
