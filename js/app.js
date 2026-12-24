@@ -2098,6 +2098,74 @@ async function createPaymentFromTransfer(t, enrollmentId, amount) {
   return data.id;
 }
 
+/* صورة وصل الحوالة (حاوية خاصة transfer-receipts) + تم السحب */
+async function trReceiptUpload(t, file) {
+  if (!file) return true;
+  if (file.size > 20 * 1024 * 1024) { toast('حجم الصورة أكبر من 20 ميجا', true); return false; }
+  const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+  const path = `${t.id}/${Date.now()}.${ext}`;
+  const { error } = await sb.storage.from('transfer-receipts').upload(path, file, { contentType: file.type || 'image/jpeg' });
+  if (fail(error)) return false;
+  const { error: e2 } = await sb.from('transfers').update({ receipt_path: path }).eq('id', t.id);
+  if (fail(e2)) return false;
+  if (t.receipt_path && t.receipt_path !== path) await sb.storage.from('transfer-receipts').remove([t.receipt_path]);
+  t.receipt_path = path;
+  return true;
+}
+async function trReceiptShow(t) {
+  const { data, error } = await sb.storage.from('transfer-receipts').createSignedUrl(t.receipt_path, 600);
+  if (fail(error)) return;
+  const { data: dl } = await sb.storage.from('transfer-receipts').createSignedUrl(t.receipt_path, 600, { download: `وصل-${t.ref_no}.${t.receipt_path.split('.').pop()}` });
+  const isPdf = /\.pdf$/i.test(t.receipt_path);
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal"><h2>وصل الحوالة ${esc(t.ref_no)}</h2>
+    <p><b>${esc(t.receiver_name || '')}</b> — ${t.currency === 'JOD' ? jodN(t.amount) : cur(t.amount, t.currency)}${t.reference ? ` — المرجع <b dir="ltr">${esc(t.reference)}</b>` : ''}</p>
+    ${isPdf ? `<p><a class="btn" href="${esc(data.signedUrl)}" target="_blank" rel="noopener">فتح ملف PDF</a></p>` : `<img src="${esc(data.signedUrl)}" alt="وصل" style="max-width:100%;max-height:70vh;display:block;margin:0 auto;border-radius:8px">`}
+    <div class="foot"><a class="btn primary" href="${esc(dl ? dl.signedUrl : data.signedUrl)}">⬇️ تنزيل الصورة</a> <button class="btn" type="button" data-close>إغلاق</button></div></div>`;
+  document.body.appendChild(bg);
+  bg.addEventListener('click', e => { if (e.target === bg || e.target.hasAttribute('data-close')) bg.remove(); });
+}
+function trReceiptPick(t) {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = 'image/*,.pdf';
+  inp.onchange = async () => { if (await trReceiptUpload(t, inp.files[0])) { toast('تم حفظ صورة الوصل'); route(); } };
+  inp.click();
+}
+function trCollect(t, accs) {
+  const cash = accs.filter(a => a.active && a.id !== t.account_id && a.kind === 'cash');
+  const others = accs.filter(a => a.active && a.id !== t.account_id && a.kind !== 'cash');
+  const net = Math.round(jod(t.net_usd) * 100) / 100;
+  modal(`تم سحب الحوالة ${t.ref_no}`, `
+    <p class="full">${esc(t.receiver_name || '')} — الصافي <b>${jodN(net)}</b> دينار. سيُسجَّل أنها سُحبت الآن.</p>
+    <label class="full">أين وضعت المبلغ؟ (لتحديث رصيد الحسابات)<select name="to">
+      <option value="">لا شيء — فقط علّمها «تم السحب»</option>
+      ${cash.concat(others).map((a, i) => `<option value="${a.id}" ${i === 0 && cash.length ? 'selected' : ''}>${esc(a.name)} (${esc(ACC_KIND[a.kind] || '')})</option>`).join('')}
+    </select></label>
+    <label>المبلغ المستلم فعليًا (دينار)<input type="number" step="any" min="0.01" name="amt" value="${net > 0 ? net : ''}"></label>
+    <label>عمولة الصرّاف عند السحب (دينار)<input type="number" step="any" min="0" name="fee" value="0"></label>`,
+  async f => {
+    let moveId = null;
+    if (f.to) {
+      const amt = Number(f.amt || 0);
+      if (!(amt > 0)) { toast('أدخل المبلغ المستلم', true); return false; }
+      const { data: mv, error } = await sb.from('money_moves').insert({ from_account: t.account_id, to_account: f.to, amount_jod: amt, fee_jod: Number(f.fee || 0), moved_at: today(), notes: 'سحب الحوالة ' + t.ref_no }).select('id').single();
+      if (fail(error)) return false;
+      moveId = mv.id;
+    }
+    const { error: e2 } = await sb.from('transfers').update({ collected_at: new Date().toISOString(), collected_by: S.me.id, collect_move_id: moveId }).eq('id', t.id);
+    if (fail(e2)) return false;
+    toast('✅ تم تسجيل سحب الحوالة ' + t.ref_no); route();
+  }, '✅ تم السحب');
+}
+async function trUncollect(t) {
+  if (!confirm(`التراجع عن «تم السحب» للحوالة ${t.ref_no}؟${t.collect_move_id ? '\nستُحذف حركة النقل المرتبطة بها.' : ''}`)) return;
+  const { error } = await sb.from('transfers').update({ collected_at: null, collected_by: null, collect_move_id: null }).eq('id', t.id);
+  if (fail(error)) return;
+  if (t.collect_move_id) await sb.from('money_moves').delete().eq('id', t.collect_move_id);
+  toast('تم التراجع'); route();
+}
+
 function transferForm(t, accs, invs) {
   const isNew = !t.id;
   const c0 = t.currency || 'JOD';
@@ -2115,12 +2183,14 @@ function transferForm(t, accs, invs) {
     <label>عمولة الحوالة على الأكاديمية (دينار)<input type="number" step="any" min="0" name="fee_jod" value="${esc(t.fee_usd ? Math.round(t.fee_usd * jodRate() * 100) / 100 : 0)}"></label>
     <div class="full kpi" id="usdBox" style="padding:8px 12px"></div>
     <label class="full">رقم الحوالة / المرجع (MTCN أو رقم العملية)<input name="reference" dir="ltr" value="${esc(t.reference || '')}"></label>
+    <label class="full">📷 صورة الوصل ${t.receipt_path ? '<span class="badge b-ok">موجودة — اختر صورة جديدة لاستبدالها</span>' : '(صوّر الوصل أو اختر صورة)'}<input type="file" name="receipt_file" accept="image/*,.pdf"></label>
     ${isNew ? `<div class="full" id="linkBox"><b>ربطها بفاتورة طالب الآن (اختياري)</b>${invoicePicker(invs)}
       <label>المبلغ الذي يُحسب للطالب بالدولار (عملة الفاتورة)<input type="number" step="any" min="0" name="link_amount"></label></div>` : ''}
     <label class="full">ملاحظات<textarea name="notes">${esc(t.notes || '')}</textarea></label>`,
   async f => {
     const link = f.enrollment_id, linkAmt = Number(f.link_amount || 0);
-    delete f.enrollment_id; delete f.link_amount;
+    const rFile = form.elements.receipt_file.files[0];
+    delete f.enrollment_id; delete f.link_amount; delete f.receipt_file;
     f.amount = Number(f.amount); f.rate_to_usd = Math.round(Number(f.rate_jod || 1) / jodRate() * 1e6) / 1e6; if (f.currency !== 'JOD' && f.currency !== 'USD') localStorage.setItem('jodrate_' + f.currency, f.rate_jod); delete f.rate_jod; f.fee_usd = Math.round(Number(f.fee_jod || 0) / jodRate() * 100) / 100; delete f.fee_jod;
     if (f.currency === 'JOD') f.rate_to_usd = Math.round(1e6 / jodRate()) / 1e6; if (f.currency === 'USD') f.rate_to_usd = 1;
     if (f.reference && isNew) {
@@ -2130,6 +2200,7 @@ function transferForm(t, accs, invs) {
     const q = isNew ? sb.from('transfers').insert(f).select('*').single() : sb.from('transfers').update(f).eq('id', t.id).select('*').single();
     const { data: saved, error } = await q;
     if (fail(error)) return false;
+    if (rFile) { saved.receipt_path = t.receipt_path; if (await trReceiptUpload(saved, rFile)) toast('حُفظت صورة الوصل'); }
     if (isNew && link && f.kind !== 'other') {
       const amt = linkAmt > 0 ? linkAmt : Math.round(f.amount * f.rate_to_usd * 100) / 100;
       const pid = await createPaymentFromTransfer(saved, link, amt);
@@ -2226,10 +2297,17 @@ async function viewTransfers(main) {
     sb.from('expenses').select('account_id,amount,amount_original,currency,spent_at').not('account_id', 'is', null)
   ]);
   if (e1 || e2) { main.innerHTML = `<div class="warn">نظام الحوالات غير مفعّل بعد في قاعدة البيانات (ملف supabase/07_accounting_transfers.sql).<br><small>${esc((e1 || e2).message)}</small></div>`; return; }
+  if (trs.length) {
+    const { data: ext } = await sb.from('transfers').select('id,receipt_path,collected_at,collected_by,collect_move_id').in('id', trs.map(t => t.id));
+    const em = {}; (ext || []).forEach(x => { em[x.id] = x; });
+    trs.forEach(t => Object.assign(t, em[t.id] || {}));
+  }
+  const { data: pendAll } = await sb.from('transfers').select('id,amount_usd,fee_usd').is('collected_at', null);
   const accName = id => (accs.find(a => a.id === id) || {}).name || '—';
   const qn = F.q.trim().toLowerCase();
   const rows = trs.filter(t => (!F.acc || t.account_id === F.acc) && (!F.st || trState(t) === F.st) &&
-    (!qn || [t.ref_no, t.receiver_name, t.sender_name, t.reference, t.notes].join(' ').toLowerCase().includes(qn)));
+    (!qn || [t.ref_no, t.receiver_name, t.sender_name, t.reference, t.notes].join(' ').toLowerCase().includes(qn)) &&
+    (F.col !== 'pending' || !t.collected_at) && (F.col !== 'done' || t.collected_at));
   const sum = (a, k) => a.reduce((s, x) => s + Number(x[k] || 0), 0);
   const unm = trs.filter(t => ['unmatched', 'partial'].includes(trState(t)));
   main.innerHTML = `<div class="head"><h1>الحوالات الواردة</h1><div class="actions"><button class="btn primary" id="addTr">+ حوالة واردة</button><button class="btn" id="csvTr">تصدير Excel</button></div></div>
@@ -2239,12 +2317,14 @@ async function viewTransfers(main) {
       <button class="btn sm" id="tMonth">هذا الشهر</button><button class="btn sm" id="tLast">الشهر الماضي</button>
       ${F.tab === 'tr' ? `<select id="tAcc"><option value="">كل الحسابات</option>${accs.map(a => `<option value="${a.id}" ${a.id === F.acc ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
       <select id="tSt"><option value="">كل الحالات</option>${Object.entries(TR_STATE).map(([k, v]) => `<option value="${k}" ${k === F.st ? 'selected' : ''}>${v[1]}</option>`).join('')}</select>
+      <select id="tCol"><option value="">سُحبت وبانتظار السحب</option><option value="pending" ${F.col === 'pending' ? 'selected' : ''}>⏳ بانتظار السحب فقط</option><option value="done" ${F.col === 'done' ? 'selected' : ''}>✅ سُحبت فقط</option></select>
       <input id="tQ" type="search" placeholder="🔍 رقم الحوالة أو المحوِّل أو المرجع" value="${esc(F.q)}">` : ''}
     </div>
     <div class="grid k4" style="margin-bottom:12px">
       <div class="kpi green"><div class="n">${jodTxt(sum(trs, 'amount_usd'))}</div><div class="l">مجموع الوارد في الفترة (${trs.length} حوالة)</div></div>
       <div class="kpi red"><div class="n">${jodTxt(sum(trs, 'fee_usd'))}</div><div class="l">عمولات الحوالات</div></div>
       <div class="kpi"><div class="n">${jodTxt(sum(trs, 'net_usd'))}</div><div class="l">الصافي بعد العمولات</div></div>
+      <div class="kpi ${(pendAll || []).length ? 'orange' : 'green'}" id="kPend" style="cursor:pointer"><div class="n">${(pendAll || []).length}</div><div class="l">⏳ بانتظار السحب من الصرّاف (${jodN((pendAll || []).reduce((s, x) => s + jod(Number(x.amount_usd) - Number(x.fee_usd)), 0))} دينار) — كل الفترات</div></div>
       <div class="kpi ${unm.length ? 'orange' : ''}"><div class="n">${unm.length}</div><div class="l">حوالات لم تُربط بطالب (${jodTxt(unm.reduce((s, t) => s + Number(t.amount_usd) - Number(t.matched_usd), 0))})</div></div>
     </div>
     <div id="tBody"></div>`;
@@ -2265,6 +2345,8 @@ async function viewTransfers(main) {
       { t: 'المحوِّل', f: t => esc(t.sender_name || '—') + (t.reference ? `<br><span class="muted" dir="ltr">${esc(t.reference)}</span>` : '') },
       { t: 'المبلغ', num: true, f: t => t.currency === 'JOD' ? `<b>${jodN(t.amount)}</b>` : `<b>${jodTxt(t.amount_usd)}</b><br><span class="muted">${cur(t.amount, t.currency)}</span>` },
       { t: 'العمولة', num: true, f: t => Number(t.fee_usd) ? jodTxt(t.fee_usd) : '—' },
+      { t: 'الوصل والسحب', f: t => (t.receipt_path ? `<button class="btn sm" data-rv="${t.id}">📷 الوصل</button>` : `<button class="btn sm" data-ru="${t.id}">➕ صورة الوصل</button>`) + '<br>' +
+          (t.collected_at ? `<span class="badge b-ok">✅ سُحبت ${esc(fdt(t.collected_at))}</span> <button class="btn sm" data-uc="${t.id}" title="تراجع">↩︎</button>` : `<button class="btn sm green" data-cl="${t.id}">✅ تم السحب</button>`) },
       { t: 'الحالة', f: t => { const s = TR_STATE[trState(t)]; return `<span class="badge ${s[0]}">${s[1]}</span>` + (t.payments_count ? `<br><span class="muted">${t.payments_count} دفعة — ${jodTxt(t.matched_usd)}</span>` : ''); } },
       { t: '', f: t => `<button class="btn sm primary" data-al="${t.id}">التوزيع</button> ${t.kind !== 'other' ? `<button class="btn sm green" data-m="${t.id}">ربط بطالب</button> ` : ''}<button class="btn sm" data-e="${t.id}">تعديل</button> <button class="btn sm danger" data-d="${t.id}">حذف</button>` }
     ], rows);
@@ -2322,6 +2404,13 @@ async function viewTransfers(main) {
   $$('[data-tab]', main).forEach(b => b.onclick = () => { F.tab = b.dataset.tab; route(); });
   if ($('#tAcc')) $('#tAcc').onchange = e => { F.acc = e.target.value; route(); };
   if ($('#tSt')) $('#tSt').onchange = e => { F.st = e.target.value; route(); };
+  if ($('#tCol')) $('#tCol').onchange = e => { F.col = e.target.value; route(); };
+  $('#kPend').onclick = () => { F.tab = 'tr'; F.col = 'pending'; F.from = '2020-01-01'; F.to = today(); route(); };
+  const trOf = id => trs.find(t => t.id === id);
+  $$('[data-rv]', main).forEach(b => b.onclick = () => trReceiptShow(trOf(b.dataset.rv)));
+  $$('[data-ru]', main).forEach(b => b.onclick = () => trReceiptPick(trOf(b.dataset.ru)));
+  $$('[data-cl]', main).forEach(b => b.onclick = () => trCollect(trOf(b.dataset.cl), accs));
+  $$('[data-uc]', main).forEach(b => b.onclick = () => trUncollect(trOf(b.dataset.uc)));
   let tm; if ($('#tQ')) $('#tQ').oninput = e => { clearTimeout(tm); tm = setTimeout(() => { F.q = e.target.value; route(); }, 400); };
   let invs = null; const getInvs = async () => (invs ||= await loadInvoicesForMatch());
   $('#addTr').onclick = async () => transferForm({ account_id: F.acc || null }, accs, await getInvs());
@@ -2332,7 +2421,10 @@ async function viewTransfers(main) {
     const t = trs.find(x => x.id === b.dataset.d);
     if (!confirm(`حذف الحوالة ${t.ref_no}؟ الدفعات المربوطة بها تبقى مسجّلة للطلاب لكن يُفك ربطها.`)) return;
     const { error } = await sb.from('transfers').delete().eq('id', t.id);
-    if (!fail(error)) { toast('تم الحذف'); route(); }
+    if (fail(error)) return;
+    if (t.collect_move_id) await sb.from('money_moves').delete().eq('id', t.collect_move_id);
+    if (t.receipt_path) await sb.storage.from('transfer-receipts').remove([t.receipt_path]);
+    toast('تم الحذف'); route();
   });
   $('#csvTr').onclick = () => csvDownload(`OSIA-transfers-${F.from}-${F.to}.csv`,
     ['الرقم', 'التاريخ', 'الحساب', 'الطريقة', 'باسم', 'المحوّل', 'الدولة', 'المبلغ', 'العملة', 'سعر الصرف', 'بالدولار', 'العمولة', 'الصافي', 'المربوط بطلاب', 'الحالة', 'المرجع', 'ملاحظات'],
