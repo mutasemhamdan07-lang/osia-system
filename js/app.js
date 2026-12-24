@@ -64,8 +64,8 @@ const programOpts = (sel, empty = 'اختر البرنامج') => `<option value
 const staffOpts = (sel, empty) => (empty !== undefined ? `<option value="">${esc(empty)}</option>` : '') +
   S.staff.filter(p => p.active || p.id === sel).map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${esc(p.full_name)}</option>`).join('');
 
-// البائع الذي تُحوَّل إليه أرقام المسنجر (افتراضيًا: سامر)
-const handoffTarget = () => (S.staff.find(p => p.active && p.role === 'sales' && /سامر/.test(p.full_name || '')) || {}).id || '';
+// الموظف الذي تُحوَّل إليه أرقام المسنجر: يُختار من صفحة الموظفين (إعداد handoff_user)
+const handoffTarget = () => { const id = (S.settings || {}).handoff_user; return (S.staff.find(p => p.active && p.id === id) || {}).id || ''; };
 const handoffName = () => { const id = handoffTarget(); return id ? staffName(id) : 'البائع'; };
 const handoffPending = r => r.handed_at && (!r.last_contact_at || r.last_contact_at < r.handed_at) && !CLOSED.includes(r.status);
 const ago = ts => { const m = Math.max(0, Math.round((Date.now() - new Date(ts)) / 60000)); return m < 60 ? m + ' دقيقة' : m < 1440 ? Math.floor(m / 60) + ' ساعة' : Math.floor(m / 1440) + ' يوم'; };
@@ -556,7 +556,7 @@ async function leadForm(lead = {}, after) {
     <label>الحساب الإعلاني<select name="ad_account_id">${adOpts(lead.ad_account_id)}</select></label>
     <label>الحملة / الإعلان<input name="campaign" value="${esc(lead.campaign)}"></label>
     <label>البائع المسؤول<select name="owner_id" ${!isNew && !isAdmin() ? 'disabled' : ''}>${staffOpts(lead.owner_id || S.me.id)}</select></label>
-    ${isNew ? `<label>حوّله مباشرة إلى بائع؟<select name="handoff_to"><option value="">لا، سأتابعه بنفسي</option>${S.staff.filter(p => p.active && p.role === 'sales' && p.id !== S.me.id).map(p => `<option value="${p.id}">نعم، إلى ${esc(p.full_name)}</option>`).join('')}</select></label>
+    ${isNew ? `<label>حوّله مباشرة إلى بائع؟<select name="handoff_to"><option value="">لا، سأتابعه بنفسي</option>${S.staff.filter(p => p.active && (p.role === 'sales' || p.id === handoffTarget()) && p.id !== S.me.id).map(p => `<option value="${p.id}">نعم، إلى ${esc(p.full_name)}</option>`).join('')}</select></label>
     <label class="full">ماذا قال الطالب في المسنجر؟ (للتحويل)<input name="handoff_note" placeholder="يسأل عن السعر، يفضّل الاتصال مساءً…"></label>` : ''}
     <label>الحالة<select name="status">${opts(L.status, lead.status || 'new')}</select></label>
     <label>درجة الاهتمام<select name="temperature">${opts(L.temperature, lead.temperature, '—')}</select></label>
@@ -665,7 +665,7 @@ async function viewLead(main, id) {
       ${waBtn(lead.phone, fillTpl('wa_first_contact', vars), 'رسالة ترحيب')}
       ${waBtn(lead.phone, fillTpl('wa_follow_up', vars), 'رسالة متابعة')}
       <button class="btn" id="edit">تعديل</button>
-      ${CLOSED.includes(lead.status) ? '' : `<button class="btn orange" id="handoff">↪️ تحويل لـ${esc(handoffName())}</button>`}
+      ${CLOSED.includes(lead.status) || !handoffTarget() ? '' : `<button class="btn orange" id="handoff">↪️ تحويل لـ${esc(handoffName())}</button>`}
       <button class="btn green" id="enroll">تسجيل في برنامج</button>
       ${isAdmin() ? '<button class="btn danger" id="del">حذف</button>' : ''}</div></div>
   <div class="grid c2">
@@ -3465,6 +3465,8 @@ async function viewUsers(main) {
   await loadShared();
   main.innerHTML = `<div class="head"><h1>الموظفون والصلاحيات</h1><button class="btn primary" id="add">+ حساب موظف</button></div>
     <div class="ok-box">أي حساب جديد يكون <b>موقوفًا</b> حتى تفعّله من هنا. صفحات الإدارة والمصاريف والتقارير لا تظهر إلا لدور "إدارة".</div>
+    <div class="card" style="margin-bottom:12px"><label>↪️ مستلم تحويلات المسنجر (زر «تحويل لـ…» في صفحة العميل)
+      <select id="hoUser">${staffOpts(handoffTarget(), '— لا أحد (يختفي زر التحويل) —')}</select></label></div>
     ${table([
       { t: 'الاسم', f: r => esc(r.full_name) }, { t: 'البريد', f: r => `<span dir="ltr">${esc(r.email)}</span>` },
       { t: 'الدور', f: r => esc(L.role[r.role]) },
@@ -3472,6 +3474,12 @@ async function viewUsers(main) {
       { t: 'الاستشارات', f: r => r.role === 'admin' || r.can_consult ? '✓' : '' },
       { t: '', f: r => `<button class="btn sm" data-edit="${r.id}">تعديل</button>` }
     ], S.staff)}`;
+  $('#hoUser').onchange = async e => {
+    const { error } = await sb.from('settings').upsert({ key: 'handoff_user', value: e.target.value || '' });
+    if (fail(error)) return;
+    S.settings.handoff_user = e.target.value || '';
+    toast(e.target.value ? 'صار التحويل إلى ' + staffName(e.target.value) : 'أُلغي زر التحويل');
+  };
   $$('[data-edit]', main).forEach(b => b.onclick = () => {
     const u = S.staff.find(x => x.id === b.dataset.edit);
     modal('تعديل ' + u.full_name, `
@@ -3481,7 +3489,7 @@ async function viewUsers(main) {
       <label class="chk"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> الحساب مفعّل</label>
       <label class="chk"><input type="checkbox" name="can_consult" ${u.can_consult ? 'checked' : ''}> يرى قسم الاستشارات للشركات</label>
       <div class="muted full" style="line-height:1.9">
-        <b>مبيعات:</b> كل صفحات الفريق (العملاء، المتابعات، التسجيلات، الدفعات، التقرير اليومي، البرامج، الكتيبات)، ويدخل في التوزيع التلقائي لعملاء الإعلانات وفي «تحويل لسامر».<br>
+        <b>مبيعات:</b> كل صفحات الفريق (العملاء، المتابعات، التسجيلات، الدفعات، التقرير اليومي، البرامج، الكتيبات)، ويدخل في التوزيع التلقائي لعملاء الإعلانات ويمكن اختياره مستلمًا لتحويلات المسنجر.<br>
         <b>متابعة وشهادات:</b> كل ما تراه المبيعات <u>بالإضافة إلى</u> صفحة الشهادات وتأكيد الدفعات، لكنه لا يأخذ عملاء الإعلانات تلقائيًا.<br>
         <b>إدارة:</b> كل شيء، ومنها المال والرواتب والإعدادات.<br>
         <b>تصميم:</b> صفحة «كتيبات الدورات» فقط (رفع وتحميل)، ولا يرى أي عميل أو رقم.<br>
@@ -3500,7 +3508,7 @@ async function viewUsers(main) {
     <label>الدور<select name="role">${opts(L.role, 'sales')}</select></label>
     <label class="chk"><input type="checkbox" name="can_consult"> يرى قسم الاستشارات للشركات</label>
     <div class="muted full" style="line-height:1.9">
-        <b>مبيعات:</b> كل صفحات الفريق (العملاء، المتابعات، التسجيلات، الدفعات، التقرير اليومي، البرامج، الكتيبات)، ويدخل في التوزيع التلقائي لعملاء الإعلانات وفي «تحويل لسامر».<br>
+        <b>مبيعات:</b> كل صفحات الفريق (العملاء، المتابعات، التسجيلات، الدفعات، التقرير اليومي، البرامج، الكتيبات)، ويدخل في التوزيع التلقائي لعملاء الإعلانات ويمكن اختياره مستلمًا لتحويلات المسنجر.<br>
         <b>متابعة وشهادات:</b> كل ما تراه المبيعات <u>بالإضافة إلى</u> صفحة الشهادات وتأكيد الدفعات، لكنه لا يأخذ عملاء الإعلانات تلقائيًا.<br>
         <b>إدارة:</b> كل شيء، ومنها المال والرواتب والإعدادات.<br>
         <b>تصميم:</b> صفحة «كتيبات الدورات» فقط (رفع وتحميل)، ولا يرى أي عميل أو رقم.<br>
@@ -3528,7 +3536,7 @@ async function viewSettings(main) {
   };
   main.innerHTML = `<div class="head"><h1>الإعدادات</h1></div>
     <p class="muted">في الرسائل يمكن استخدام: {name} اسم العميل، {program} البرنامج، {seller} البائع، {amount} المبلغ، {due} تاريخ الاستحقاق، {date} تاريخ البدء.</p>
-    <form class="f card" id="sf">${data.map(r => `<label class="full">${esc(names[r.key] || r.key)}<textarea name="${esc(r.key)}" rows="${/pay|contact/.test(r.key) ? 7 : 3}">${esc(r.value)}</textarea></label>`).join('')}
+    <form class="f card" id="sf">${data.filter(r => r.key !== 'handoff_user').map(r => `<label class="full">${esc(names[r.key] || r.key)}<textarea name="${esc(r.key)}" rows="${/pay|contact/.test(r.key) ? 7 : 3}">${esc(r.value)}</textarea></label>`).join('')}
     <div class="full"><button class="btn primary">حفظ الإعدادات</button></div></form>`;
   $('#sf').addEventListener('submit', async e => {
     e.preventDefault();
