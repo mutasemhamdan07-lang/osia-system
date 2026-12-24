@@ -32,6 +32,8 @@ const fdate = d => d ? String(d).slice(0, 10) : '—';
 const fdt = d => d ? new Date(d).toLocaleString('en-GB', { timeZone: CFG.TIMEZONE || 'Asia/Amman', dateStyle: 'short', timeStyle: 'short' }) : '—';
 const isAdmin = () => S.me && S.me.role === 'admin';
 const canVerify = () => S.me && ['admin', 'operations'].includes(S.me.role);
+const isDesigner = () => S.me && S.me.role === 'designer';
+const canBrochure = () => S.me && ['admin', 'operations', 'designer'].includes(S.me.role);
 
 const L = {
   status: { new: 'جديد', contacted: 'تم التواصل', interested: 'مهتم', waiting: 'قائمة انتظار', reserved: 'حجز مقعد', enrolled: 'مسجّل', not_interested: 'غير مهتم', lost: 'فُقد' },
@@ -42,7 +44,7 @@ const L = {
   method: { bank: 'حوالة بنكية', western_union: 'ويسترن يونيون', moneygram: 'موني غرام', paypal: 'PayPal', exchange: 'شركة صرافة', cash: 'نقدًا', other: 'أخرى' },
   cohort: { collecting: 'جمع تسجيلات', scheduled: 'موعد محدد', running: 'قيد التدريب', finished: 'انتهت', cancelled: 'أُلغيت' },
   enroll: { reserved: 'محجوز (لم يدفع)', active: 'فعّال', completed: 'أنهى البرنامج', withdrawn: 'انسحب', refunded: 'مسترد' },
-  role: { admin: 'إدارة', sales: 'مبيعات', operations: 'متابعة وشهادات (+ كل صفحات المبيعات)' },
+  role: { admin: 'إدارة', sales: 'مبيعات', operations: 'متابعة وشهادات (+ كل صفحات المبيعات)', designer: 'تصميم (رفع الكتيبات فقط)' },
   kind: { diploma: 'دبلوم', course: 'دورة', workshop: 'ورشة' },
   cert: { british_special: 'البورد البريطاني للتربية الخاصة والنطق واللغة وعلومها المساندة', british_medical: 'البورد البريطاني الطبي والعلوم المساندة', west_bridge: 'West Bridge College', aqaba: 'شهادة التربية والتعليم وتنمية الموارد البشرية (جامعة العقبة)', osia: 'شهادة أكاديمية أوسيا' },
   category: { trainer: 'أجور مدربين', ads: 'إعلانات', salary: 'رواتب', commission: 'عمولات', tools: 'أدوات واشتراكات', other: 'أخرى' }
@@ -293,7 +295,7 @@ function shell() {
     <div class="topbar"><b>نظام أوسيا</b><button class="btn sm" id="menuBtn">القائمة</button></div>
     <aside class="sidebar" id="sb">
       <div class="brand">نظام أوسيا<small>OSIA Management</small></div>
-      <nav>${NAV.filter(n => (!n.admin || isAdmin()) && (!n.ops || canVerify()) && (!n.consult || (typeof canConsult === 'function' && canConsult()))).map(n => n.sec
+      <nav>${NAV.filter(n => isDesigner() ? n.h === '#/brochures' : true).filter(n => (!n.admin || isAdmin()) && (!n.ops || canVerify()) && (!n.consult || (typeof canConsult === 'function' && canConsult()))).map(n => n.sec
         ? `<div class="sec">${esc(n.sec)}</div>`
         : `<a href="${n.h}">${n.i} ${esc(n.t)}</a>`).join('')}</nav>
       <div class="me">${esc(S.me.full_name)}<br><span class="muted" style="color:#b9c6d6">${esc(L.role[S.me.role])}</span><br>
@@ -349,7 +351,8 @@ const ROUTES = [
 ];
 async function route() {
   if (!S.me) return;
-  const h = location.hash || '#/today';
+  let h = location.hash || (isDesigner() ? '#/brochures' : '#/today');
+  if (isDesigner() && h !== '#/brochures') { location.hash = '#/brochures'; return; }
   const main = $('#main');
   if (!main) return;
   $$('.sidebar nav a').forEach(a => a.classList.toggle('active', h.startsWith(a.getAttribute('href'))));
@@ -3165,9 +3168,9 @@ async function brochureRemove(p, after) {
   after && after();
 }
 async function viewBrochures(main) {
-  const F = JSON.parse(sessionStorage.getItem('brFilters2') || JSON.stringify({ has: canVerify() ? '' : '1' }));
-  main.innerHTML = `<div class="head"><h1>📘 كتيبات الدورات</h1>${canVerify() ? '<button class="btn primary" id="brAdd">⬆️ رفع كتيّب</button>' : ''}</div>
-    <p class="muted">${canVerify() ? 'ارفع كتيّبًا واحدًا لكل برنامج. عند رفع نسخة جديدة تُستبدل القديمة تلقائيًا.' : 'ابحث عن البرنامج واضغط «تحميل» في أي وقت. الكتيبات هنا هي النسخة الأحدث دائمًا.'}</p>
+  const F = JSON.parse(sessionStorage.getItem('brFilters2') || JSON.stringify({ has: canBrochure() ? '' : '1' }));
+  main.innerHTML = `<div class="head"><h1>📘 كتيبات الدورات</h1>${canBrochure() ? '<button class="btn primary" id="brAdd">⬆️ رفع كتيّب</button>' : ''}</div>
+    <p class="muted">${canBrochure() ? 'ارفع كتيّبًا واحدًا لكل برنامج. عند رفع نسخة جديدة تُستبدل القديمة تلقائيًا.' : 'ابحث عن البرنامج واضغط «تحميل» في أي وقت. الكتيبات هنا هي النسخة الأحدث دائمًا.'}</p>
     <div class="filters"><input id="q" placeholder="بحث باسم البرنامج" value="${esc(F.q)}">
       <select id="fk">${opts(L.kind, F.kind, 'كل الأنواع')}</select>
       <select id="fd"><option value="">كل الأقسام</option>${[...new Set(S.programs.map(p => p.department))].map(d => `<option ${d === F.dept ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select>
@@ -3190,7 +3193,7 @@ async function viewBrochures(main) {
       { t: 'القسم', f: r => esc(r.department) },
       { t: 'آخر تحديث', f: r => r.brochure_updated_at ? esc(fdt(r.brochure_updated_at)) : '<span class="muted">لا يوجد كتيّب</span>' },
       { t: '', f: r => (r.brochure_path ? `<button class="btn sm green" data-dl="${r.id}">⬇️ تحميل</button> <button class="btn sm" data-op="${r.id}">👁️ عرض</button>` : '') +
-          (canVerify() ? ` <button class="btn sm ${r.brochure_path ? '' : 'primary'}" data-up="${r.id}">${r.brochure_path ? '🔁 استبدال' : '⬆️ رفع كتيّب'}</button>${r.brochure_path ? ` <button class="btn sm danger" data-rm="${r.id}">حذف</button>` : ''}` : '') }
+          (canBrochure() ? ` <button class="btn sm ${r.brochure_path ? '' : 'primary'}" data-up="${r.id}">${r.brochure_path ? '🔁 استبدال' : '⬆️ رفع كتيّب'}</button>${r.brochure_path ? ` <button class="btn sm danger" data-rm="${r.id}">حذف</button>` : ''}` : '') }
     ], rows);
     const P = id => S.programs.find(p => p.id === id);
     $$('[data-dl]', main).forEach(b => b.onclick = () => brochureDownload(P(b.dataset.dl)));
@@ -3342,6 +3345,7 @@ async function viewUsers(main) {
         <b>مبيعات:</b> كل صفحات الفريق (العملاء، المتابعات، التسجيلات، الدفعات، التقرير اليومي، البرامج، الكتيبات)، ويدخل في التوزيع التلقائي لعملاء الإعلانات وفي «تحويل لسامر».<br>
         <b>متابعة وشهادات:</b> كل ما تراه المبيعات <u>بالإضافة إلى</u> صفحة الشهادات وتأكيد الدفعات، لكنه لا يأخذ عملاء الإعلانات تلقائيًا.<br>
         <b>إدارة:</b> كل شيء، ومنها المال والرواتب والإعدادات.<br>
+        <b>تصميم:</b> صفحة «كتيبات الدورات» فقط (رفع وتحميل)، ولا يرى أي عميل أو رقم.<br>
         وعلامة «الاستشارات» تضيف قسم الاستشارات للشركات لأي دور.</div>`,
     async f => {
       if (u.id === S.me.id && (f.role !== 'admin' || !f.active)) { toast('لا يمكنك إزالة صلاحية الإدارة عن نفسك', true); return false; }
@@ -3360,6 +3364,7 @@ async function viewUsers(main) {
         <b>مبيعات:</b> كل صفحات الفريق (العملاء، المتابعات، التسجيلات، الدفعات، التقرير اليومي، البرامج، الكتيبات)، ويدخل في التوزيع التلقائي لعملاء الإعلانات وفي «تحويل لسامر».<br>
         <b>متابعة وشهادات:</b> كل ما تراه المبيعات <u>بالإضافة إلى</u> صفحة الشهادات وتأكيد الدفعات، لكنه لا يأخذ عملاء الإعلانات تلقائيًا.<br>
         <b>إدارة:</b> كل شيء، ومنها المال والرواتب والإعدادات.<br>
+        <b>تصميم:</b> صفحة «كتيبات الدورات» فقط (رفع وتحميل)، ولا يرى أي عميل أو رقم.<br>
         وعلامة «الاستشارات» تضيف قسم الاستشارات للشركات لأي دور.</div>
     <p class="muted full">بعد الإنشاء أعطِ الموظف بريده وكلمة المرور المؤقتة، ويمكنه تغييرها لاحقًا.</p>`,
   async f => {
