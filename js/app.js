@@ -42,7 +42,7 @@ const L = {
   method: { bank: 'حوالة بنكية', western_union: 'ويسترن يونيون', moneygram: 'موني غرام', paypal: 'PayPal', exchange: 'شركة صرافة', cash: 'نقدًا', other: 'أخرى' },
   cohort: { collecting: 'جمع تسجيلات', scheduled: 'موعد محدد', running: 'قيد التدريب', finished: 'انتهت', cancelled: 'أُلغيت' },
   enroll: { reserved: 'محجوز (لم يدفع)', active: 'فعّال', completed: 'أنهى البرنامج', withdrawn: 'انسحب', refunded: 'مسترد' },
-  role: { admin: 'إدارة', sales: 'مبيعات', operations: 'متابعة وشهادات' },
+  role: { admin: 'إدارة', sales: 'مبيعات', operations: 'متابعة وشهادات (+ كل صفحات المبيعات)' },
   kind: { diploma: 'دبلوم', course: 'دورة', workshop: 'ورشة' },
   cert: { british_special: 'البورد البريطاني للتربية الخاصة والنطق واللغة وعلومها المساندة', british_medical: 'البورد البريطاني الطبي والعلوم المساندة', west_bridge: 'West Bridge College', aqaba: 'شهادة التربية والتعليم وتنمية الموارد البشرية (جامعة العقبة)', osia: 'شهادة أكاديمية أوسيا' },
   category: { trainer: 'أجور مدربين', ads: 'إعلانات', salary: 'رواتب', commission: 'عمولات', tools: 'أدوات واشتراكات', other: 'أخرى' }
@@ -3337,7 +3337,12 @@ async function viewUsers(main) {
       <label>الهاتف<input name="phone" dir="ltr" value="${esc(u.phone)}"></label>
       <label>الدور<select name="role">${opts(L.role, u.role)}</select></label>
       <label class="chk"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> الحساب مفعّل</label>
-      <label class="chk"><input type="checkbox" name="can_consult" ${u.can_consult ? 'checked' : ''}> يرى قسم الاستشارات للشركات</label>`,
+      <label class="chk"><input type="checkbox" name="can_consult" ${u.can_consult ? 'checked' : ''}> يرى قسم الاستشارات للشركات</label>
+      <div class="muted full" style="line-height:1.9">
+        <b>مبيعات:</b> كل صفحات الفريق (العملاء، المتابعات، التسجيلات، الدفعات، التقرير اليومي، البرامج، الكتيبات)، ويدخل في التوزيع التلقائي لعملاء الإعلانات وفي «تحويل لسامر».<br>
+        <b>متابعة وشهادات:</b> كل ما تراه المبيعات <u>بالإضافة إلى</u> صفحة الشهادات وتأكيد الدفعات، لكنه لا يأخذ عملاء الإعلانات تلقائيًا.<br>
+        <b>إدارة:</b> كل شيء، ومنها المال والرواتب والإعدادات.<br>
+        وعلامة «الاستشارات» تضيف قسم الاستشارات للشركات لأي دور.</div>`,
     async f => {
       if (u.id === S.me.id && (f.role !== 'admin' || !f.active)) { toast('لا يمكنك إزالة صلاحية الإدارة عن نفسك', true); return false; }
       const { error } = await sb.from('profiles').update(f).eq('id', u.id);
@@ -3350,6 +3355,12 @@ async function viewUsers(main) {
     <label>البريد الإلكتروني *<input type="email" name="email" required dir="ltr"></label>
     <label>كلمة مرور مؤقتة * (8 أحرف على الأقل)<input name="password" required minlength="8" dir="ltr"></label>
     <label>الدور<select name="role">${opts(L.role, 'sales')}</select></label>
+    <label class="chk"><input type="checkbox" name="can_consult"> يرى قسم الاستشارات للشركات</label>
+    <div class="muted full" style="line-height:1.9">
+        <b>مبيعات:</b> كل صفحات الفريق (العملاء، المتابعات، التسجيلات، الدفعات، التقرير اليومي، البرامج، الكتيبات)، ويدخل في التوزيع التلقائي لعملاء الإعلانات وفي «تحويل لسامر».<br>
+        <b>متابعة وشهادات:</b> كل ما تراه المبيعات <u>بالإضافة إلى</u> صفحة الشهادات وتأكيد الدفعات، لكنه لا يأخذ عملاء الإعلانات تلقائيًا.<br>
+        <b>إدارة:</b> كل شيء، ومنها المال والرواتب والإعدادات.<br>
+        وعلامة «الاستشارات» تضيف قسم الاستشارات للشركات لأي دور.</div>
     <p class="muted full">بعد الإنشاء أعطِ الموظف بريده وكلمة المرور المؤقتة، ويمكنه تغييرها لاحقًا.</p>`,
   async f => {
     // عميل منفصل حتى لا يتم تسجيل خروج المدير
@@ -3358,7 +3369,7 @@ async function viewUsers(main) {
     if (fail(error)) return false;
     if (!data.user) { toast('لم يتم إنشاء الحساب', true); return false; }
     await new Promise(r => setTimeout(r, 800));
-    const { error: e2 } = await sb.from('profiles').update({ full_name: f.full_name, role: f.role, active: true }).eq('id', data.user.id);
+    const { error: e2 } = await sb.from('profiles').update({ full_name: f.full_name, role: f.role, active: true, can_consult: !!f.can_consult }).eq('id', data.user.id);
     if (fail(e2)) return false;
     toast('تم إنشاء الحساب وتفعيله'); route();
   }, 'إنشاء');
