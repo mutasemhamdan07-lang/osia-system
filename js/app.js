@@ -126,6 +126,64 @@ function modal(title, bodyHtml, onSubmit, submitLabel = 'حفظ') {
   return form;
 }
 
+/* قائمة برامج قابلة للبحث + زر «إضافة دورة/دبلوم» يحفظ في جدول البرامج نفسه
+   (فيظهر البرنامج الجديد في صفحة البرامج وفي كل القوائم) */
+function progPicker(form) {
+  const sel = $('select[name=program_id]', form);
+  if (!sel) return;
+  const emptyTxt = sel.options[0] ? sel.options[0].textContent : '';
+  const norm = t => String(t || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim();
+  const box = document.createElement('div');
+  box.innerHTML = `<input type="search" class="ppq" placeholder="🔍 ابحث عن دورة أو دبلوم" style="margin-bottom:6px">`;
+  sel.parentNode.insertBefore(box, sel);
+  const q = $('.ppq', box);
+  q.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+  q.oninput = () => {
+    const v = norm(q.value); let first = null;
+    $$('option', sel).forEach(o => {
+      if (!o.value) return;
+      const hit = !v || norm(o.textContent).includes(v);
+      o.hidden = !hit; if (hit && !first) first = o;
+    });
+    $$('optgroup', sel).forEach(g => { g.hidden = ![...g.children].some(o => !o.hidden); });
+    const cur = sel.selectedOptions[0];
+    if (v && first && (!cur || !cur.value || cur.hidden)) sel.value = first.value;
+  };
+  if (!isAdmin()) return;
+  const add = document.createElement('div');
+  add.innerHTML = `<button type="button" class="btn sm ppbtn" style="margin-top:6px">➕ إضافة دورة أو دبلوم جديد</button>
+    <div class="ppnew" hidden style="margin-top:8px;padding:10px;border:1px dashed #cbd5e1;border-radius:8px">
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <select class="ppk">${opts(L.kind, 'course')}</select>
+        <input class="ppn" placeholder="الاسم الرسمي بالعربية" style="flex:1;min-width:220px">
+        <input class="ppd" placeholder="القسم" list="ppdepts" style="width:160px">
+        <datalist id="ppdepts">${[...new Set(S.programs.map(x => x.department))].map(d => `<option value="${esc(d)}">`).join('')}</datalist>
+        <button type="button" class="btn sm primary ppsave">حفظ البرنامج</button>
+      </div>
+      <div class="muted" style="margin-top:4px">يُضاف إلى صفحة «البرامج» أيضًا، ويمكنك إكمال بياناته (السعر، الساعات، الشهادة) من هناك.</div>
+    </div>`;
+  sel.parentNode.insertBefore(add, sel.nextSibling);
+  const pane = $('.ppnew', add);
+  $('.ppbtn', add).onclick = () => { pane.hidden = !pane.hidden; if (!pane.hidden) { $('.ppn', pane).value = q.value; $('.ppn', pane).focus(); } };
+  $$('input', pane).forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('.ppsave', pane).click(); } }));
+  $('.ppsave', pane).onclick = async () => {
+    const name_ar = $('.ppn', pane).value.trim(), department = $('.ppd', pane).value.trim(), kind = $('.ppk', pane).value;
+    if (!name_ar) return toast('اكتب اسم البرنامج');
+    if (!department) return toast('اكتب القسم');
+    const dup = S.programs.find(x => norm(x.name_ar) === norm(name_ar));
+    let id = dup && dup.id;
+    if (!dup) {
+      const { data, error } = await sb.from('programs').insert({ name_ar, department, kind, active: true }).select('id').single();
+      if (fail(error)) return;
+      id = data.id;
+      await loadShared();
+      toast('تمت إضافة «' + name_ar + '» إلى البرامج');
+    } else toast('البرنامج موجود مسبقًا، تم اختياره');
+    sel.innerHTML = programOpts(id, emptyTxt);
+    q.value = ''; pane.hidden = true;
+  };
+}
+
 /* واتساب: رابط wa.me مجاني مع رسالة جاهزة */
 function waPhone(phone) {
   let d = String(phone || '').replace(/[^\d+]/g, '');
@@ -1151,6 +1209,7 @@ async function viewAdAccounts(main) {
     return `<span class="badge ${cls}">${d < 1 ? 'أقل من يوم' : Math.floor(d) + ' يوم'}</span>`;
   };
   main.innerHTML = `<div class="head"><h1>الحسابات الإعلانية (${rows.length})</h1><button class="btn primary" id="add">+ حساب إعلاني</button></div>
+    <div class="filters"><input id="adq" type="search" placeholder="🔍 ابحث باسم الحساب أو الدورة أو الدبلوم" style="min-width:360px;font-size:16px"> <span class="muted" id="adn"></span></div>
     <div class="grid k4" style="margin-bottom:12px">
       <div class="kpi"><div class="n">${money(sum(act, 'daily_spend'))}</div><div class="l">الصرف اليومي لكل الحسابات الفعّالة</div></div>
       <div class="kpi green"><div class="n">${money(sum(act, 'balance'))}</div><div class="l">مجموع الأرصدة المتبقية</div></div>
@@ -1158,7 +1217,6 @@ async function viewAdAccounts(main) {
       <div class="kpi orange"><div class="n">${money(monthSpend)}</div><div class="l">الصرف المسجّل هذا الشهر</div></div>
     </div>
     <p class="muted">اضغط «تحديث» كل يوم لتسجيل الصرف والرصيد. كل تحديث يُحفظ في سجل الحساب، وتحديث اليوم نفسه مرة ثانية يستبدل الأول.</p>
-    <div class="filters"><input id="adq" type="search" placeholder="🔍 ابحث باسم الحساب أو الدورة أو الدبلوم" style="min-width:320px"> <span class="muted" id="adn"></span></div>
     ${table([
       { t: 'الحساب', f: r => `<b dir="ltr">${esc(r.name)}</b>${r.active ? '' : ' <span class="badge b-bad">متوقف</span>'}` },
       { t: 'الدورة / الدبلوم الحالي', f: r => esc(r.program_id ? progName(r.program_id) : '—') },
@@ -1299,7 +1357,7 @@ async function viewAdAccounts(main) {
     $('#adn').textContent = q ? `${n} من ${rows.length}` : '';
   };
   adq.focus();
-  $('#add').onclick = () => modal('حساب إعلاني جديد', `
+  $('#add').onclick = () => progPicker(modal('حساب إعلاني جديد', `
     <label class="full">اسم الحساب *<input name="name" dir="ltr" required></label>
     <label class="full">الدورة / الدبلوم<select name="program_id">${programOpts(null, '— لا شيء الآن —')}</select></label>
     <label>الصرف اليومي ($)<input type="number" step="any" min="0" name="daily_spend" value="0"></label>
@@ -1310,11 +1368,11 @@ async function viewAdAccounts(main) {
     const { error } = await sb.from('ad_accounts').insert(f);
     if (fail(error)) return false;
     toast('تمت إضافة الحساب'); route();
-  });
+  }));
 
   $$('[data-up]', main).forEach(b => b.onclick = () => {
     const r = rows.find(x => x.id === b.dataset.up);
-    modal('تحديث ' + r.name, `
+    progPicker(modal('تحديث ' + r.name, `
       <label class="full">الدورة / الدبلوم الذي يعلن عنه الآن<select name="program_id">${programOpts(r.program_id, '— لا شيء الآن —')}</select></label>
       <label>الصرف اليومي ($) *<input type="number" step="any" min="0" name="daily_spend" required value="${esc(r.daily_spend)}"></label>
       <label>الرصيد المتبقي ($) *<input type="number" step="any" name="balance" required value="${esc(r.balance)}"></label>
@@ -1332,7 +1390,7 @@ async function viewAdAccounts(main) {
       }, { onConflict: 'account_id,log_date' });
       if (fail(e2)) return false;
       toast('تم التحديث'); route();
-    });
+    }));
   });
 
   $$('[data-edit]', main).forEach(b => b.onclick = () => {
