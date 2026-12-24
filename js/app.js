@@ -1211,21 +1211,16 @@ async function viewAdAccounts(main) {
   main.innerHTML = `<div class="head"><h1>الحسابات الإعلانية (${rows.length})</h1><button class="btn primary" id="add">+ حساب إعلاني</button></div>
     <div class="filters"><input id="adq" type="search" placeholder="🔍 ابحث باسم الحساب أو الدورة أو الدبلوم" style="min-width:360px;font-size:16px"> <span class="muted" id="adn"></span></div>
     <div class="grid k4" style="margin-bottom:12px">
-      <div class="kpi"><div class="n">${money(sum(act, 'daily_spend'))}</div><div class="l">الصرف اليومي لكل الحسابات الفعّالة</div></div>
-      <div class="kpi green"><div class="n">${money(sum(act, 'balance'))}</div><div class="l">مجموع الأرصدة المتبقية</div></div>
-      ${sum(rows, 'debt') > 0 ? `<div class="kpi red"><div class="n">${money(sum(rows, 'debt'))}</div><div class="l">مجموع المبالغ المدينة على الحسابات</div></div>` : ''}
-      <div class="kpi ${low.length ? 'red' : ''}"><div class="n">${low.length}</div><div class="l">حسابات رصيدها يكفي أقل من 3 أيام</div></div>
-      <div class="kpi orange"><div class="n">${money(monthSpend)}</div><div class="l">الصرف المسجّل هذا الشهر</div></div>
+      <div class="kpi ${sum(rows, 'debt') > 0 ? 'red' : 'green'}"><div class="n">${money(sum(rows, 'debt'))}</div><div class="l">مجموع ما يطلبه فيسبوك من كل الحسابات</div></div>
+      <div class="kpi"><div class="n">${rows.filter(r => Number(r.debt) > 0).length}</div><div class="l">حسابات عليها مبلغ مطلوب</div></div>
+      <div class="kpi"><div class="n">${act.length}</div><div class="l">حسابات فعّالة</div></div>
     </div>
-    <p class="muted">اضغط «تحديث» كل يوم لتسجيل الصرف والرصيد. كل تحديث يُحفظ في سجل الحساب، وتحديث اليوم نفسه مرة ثانية يستبدل الأول.</p>
+    <p class="muted">اضغط «تحديث» لتسجيل المبلغ الذي يطلبه فيسبوك والبطاقة والملاحظات. كل تحديث يُحفظ في «السجل».</p>
     ${table([
       { t: 'الحساب', f: r => `<b dir="ltr">${esc(r.name)}</b>${r.active ? '' : ' <span class="badge b-bad">متوقف</span>'}` },
       { t: 'الدورة / الدبلوم الحالي', f: r => esc(r.program_id ? progName(r.program_id) : '—') },
-      { t: 'الصرف اليومي', num: true, f: r => money(r.daily_spend) },
-      { t: 'الرصيد المتبقي', num: true, f: r => money(r.balance) },
-      { t: 'مبلغ مدين', num: true, f: r => Number(r.debt) > 0 ? `<b style="color:#dc2626">${money(r.debt)}</b>` : '<span class="muted">—</span>' },
-      { t: 'يكفي لمدة', f: left },
-      { t: 'آخر تحديث', f: r => ago(r.updated_at) },
+      { t: 'رقم البطاقة', f: r => r.card_last4 ? `<span dir="ltr">•••• ${esc(r.card_last4)}</span>` : '<span class="muted">—</span>' },
+      { t: 'المبلغ الذي يطلبه فيسبوك', num: true, f: r => Number(r.debt) > 0 ? `<b style="color:#dc2626">${money(r.debt)}</b>` : '<span class="muted">$0</span>' },
       { t: 'ملاحظات', f: r => esc(r.notes || '') },
       { t: '', f: r => `<button class="btn sm primary" data-up="${r.id}">تحديث</button> <button class="btn sm" data-log="${r.id}">السجل</button> <button class="btn sm" data-edit="${r.id}">تعديل</button>` }
     ], rows)}`;
@@ -1353,7 +1348,7 @@ async function viewAdAccounts(main) {
     const q = norm(adq.value); let n = 0;
     $$('tbody tr', main.querySelector('.table-wrap')).forEach((tr, i) => {
       const r = rows[i];
-      const hit = !q || norm(r.name + ' ' + (r.program_id ? progName(r.program_id) : '') + ' ' + (r.notes || '')).includes(q);
+      const hit = !q || norm(r.name + ' ' + (r.program_id ? progName(r.program_id) : '') + ' ' + (r.notes || '') + ' ' + (r.card_last4 || '')).includes(q);
       tr.style.display = hit ? '' : 'none'; if (hit) n++;
     });
     $('#adn').textContent = q ? `${n} من ${rows.length}` : '';
@@ -1362,12 +1357,11 @@ async function viewAdAccounts(main) {
   $('#add').onclick = () => progPicker(modal('حساب إعلاني جديد', `
     <label class="full">اسم الحساب *<input name="name" dir="ltr" required></label>
     <label class="full">الدورة / الدبلوم<select name="program_id">${programOpts(null, '— لا شيء الآن —')}</select></label>
-    <label>الصرف اليومي ($)<input type="number" step="any" min="0" name="daily_spend" value="0"></label>
-    <label>الرصيد الحالي ($)<input type="number" step="any" name="balance" value="0"></label>
-    <label>مبلغ مدين على الحساب ($)<input type="number" step="any" min="0" name="debt" value="0"></label>
+    <label>رقم البطاقة (آخر 4 أرقام فقط)<input name="card_last4" dir="ltr" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="مثال: 8493" value=""></label>
+    <label>المبلغ الذي يطلبه فيسبوك ($)<input type="number" step="any" min="0" name="debt" value="0"></label>
     <label class="full">ملاحظات<textarea name="notes"></textarea></label>`,
   async f => {
-    f.daily_spend = Number(f.daily_spend || 0); f.balance = Number(f.balance || 0); f.debt = Number(f.debt || 0);
+    f.debt = Number(f.debt || 0); f.card_last4 = f.card_last4 || null;
     const { error } = await sb.from('ad_accounts').insert(f);
     if (fail(error)) return false;
     toast('تمت إضافة الحساب'); route();
@@ -1377,20 +1371,19 @@ async function viewAdAccounts(main) {
     const r = rows.find(x => x.id === b.dataset.up);
     progPicker(modal('تحديث ' + r.name, `
       <label class="full">الدورة / الدبلوم الذي يعلن عنه الآن<select name="program_id">${programOpts(r.program_id, '— لا شيء الآن —')}</select></label>
-      <label>الصرف اليومي ($) *<input type="number" step="any" min="0" name="daily_spend" required value="${esc(r.daily_spend)}"></label>
-      <label>الرصيد المتبقي ($) *<input type="number" step="any" name="balance" required value="${esc(r.balance)}"></label>
-      <label>مبلغ مدين على الحساب ($)<input type="number" step="any" min="0" name="debt" value="${esc(r.debt || 0)}"></label>
+      <label>رقم البطاقة (آخر 4 أرقام فقط)<input name="card_last4" dir="ltr" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="مثال: 8493" value="${esc(r.card_last4 || '')}"></label>
+      <label>المبلغ الذي يطلبه فيسبوك ($)<input type="number" step="any" min="0" name="debt" value="${esc(r.debt || 0)}"></label>
       <label>تاريخ التسجيل<input type="date" name="log_date" value="${esc(today())}"></label>
       <label class="full">ملاحظات<textarea name="notes">${esc(r.notes || '')}</textarea></label>`,
     async f => {
-      const daily_spend = Number(f.daily_spend || 0), balance = Number(f.balance || 0), debt = Number(f.debt || 0);
+      const debt = Number(f.debt || 0), card_last4 = f.card_last4 || null;
       const { error: e1 } = await sb.from('ad_accounts').update({
-        program_id: f.program_id, daily_spend, balance, debt, notes: f.notes,
+        program_id: f.program_id, debt, card_last4, notes: f.notes,
         updated_at: new Date().toISOString(), updated_by: S.me.id
       }).eq('id', r.id);
       if (fail(e1)) return false;
       const { error: e2 } = await sb.from('ad_account_log').upsert({
-        account_id: r.id, log_date: f.log_date || today(), program_id: f.program_id, daily_spend, balance, debt, notes: f.notes
+        account_id: r.id, log_date: f.log_date || today(), program_id: f.program_id, debt, card_last4, notes: f.notes
       }, { onConflict: 'account_id,log_date' });
       if (fail(e2)) return false;
       toast('تم التحديث'); route();
@@ -1420,15 +1413,14 @@ async function viewAdAccounts(main) {
     const r = rows.find(x => x.id === b.dataset.log);
     const { data: h, error } = await sb.from('ad_account_log').select('*').eq('account_id', r.id).order('log_date', { ascending: false }).limit(120);
     if (fail(error)) return;
-    const total = sum(h, 'daily_spend');
+
     const form = modal('سجل ' + r.name, `<div class="full">
-      <p class="muted">عدد الأيام المسجّلة: ${h.length} — مجموع الصرف المسجّل: ${money(total)}</p>
+      <p class="muted">عدد التحديثات المسجّلة: ${h.length}</p>
       ${table([
         { t: 'التاريخ', f: x => esc(x.log_date) },
         { t: 'البرنامج', f: x => esc(x.program_id ? progName(x.program_id) : '—') },
-        { t: 'الصرف اليومي', num: true, f: x => money(x.daily_spend) },
-        { t: 'الرصيد', num: true, f: x => money(x.balance) },
-        { t: 'مدين', num: true, f: x => Number(x.debt) > 0 ? money(x.debt) : '—' },
+        { t: 'البطاقة', f: x => x.card_last4 ? `<span dir="ltr">•••• ${esc(x.card_last4)}</span>` : '—' },
+        { t: 'المطلوب من فيسبوك', num: true, f: x => Number(x.debt) > 0 ? money(x.debt) : '—' },
         { t: 'ملاحظات', f: x => esc(x.notes || '') }
       ], h)}</div>`, () => true, 'إغلاق');
     $('[data-close]', form).remove();
