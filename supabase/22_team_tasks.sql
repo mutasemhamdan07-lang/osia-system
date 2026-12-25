@@ -14,6 +14,8 @@ create table if not exists public.team_tasks (
   created_at   timestamptz not null default now()
 );
 create index if not exists team_tasks_assignee on public.team_tasks(assigned_to, status);
+-- من طلب المهمة (مثلًا سالي طلبتها بالهاتف فأدخلتها براءة بنفسها)
+alter table public.team_tasks add column if not exists requested_by uuid references public.profiles(id);
 
 alter table public.team_tasks enable row level security;
 drop policy if exists p_tt_sel on public.team_tasks;
@@ -51,11 +53,12 @@ begin
     nd := coalesce(new.due_date, current_date);
     nd := case new.repeat when 'daily' then nd + 1 when 'weekly' then nd + 7 else (nd + interval '1 month')::date end;
     if nd < current_date then nd := current_date; end if;
-    insert into public.team_tasks (title, details, assigned_to, created_by, due_date, priority, repeat)
-    values (new.title, new.details, new.assigned_to, new.created_by, nd, new.priority, new.repeat);
+    insert into public.team_tasks (title, details, assigned_to, created_by, requested_by, due_date, priority, repeat)
+    values (new.title, new.details, new.assigned_to, new.created_by, new.requested_by, nd, new.priority, new.repeat);
   end if;
   return new;
 end $$;
 drop trigger if exists trg_repeat_team_task on public.team_tasks;
 create trigger trg_repeat_team_task after update on public.team_tasks
 for each row execute function public.repeat_team_task();
+
