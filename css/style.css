@@ -306,3 +306,20 @@ input:focus,select:focus,textarea:focus{outline:2px solid #b8d3f2;border-color:v
 .cal-e { display: block; font-size: 11.5px; line-height: 1.35; background: #f1f5f9; border-right: 4px solid #2563eb; border-radius: 4px; padding: 2px 4px; margin-bottom: 3px; color: #0f172a; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cal-e:hover { background: #e2e8f0; }
 @media (max-width: 760px) { .cal-c { min-height: 70px; } .cal-e { font-size: 10px; white-space: normal; } .cal-h div { font-size: 11px; } }
+
+/* المهام المطلوبة */
+.tt-banner { background: #fff7ed; border: 2px solid #fdba74; border-radius: 14px; padding: 12px; margin-bottom: 16px; }
+.tt-bh { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; font-size: 16px; }
+.tt-bh .btn { margin-inline-start: auto; }
+.tt-card { display: flex; gap: 12px; align-items: flex-start; background: #fff; border: 1px solid #e2e8f0; border-right: 5px solid #2563eb; border-radius: 12px; padding: 12px; margin-bottom: 8px; }
+.tt-card.high { border-right-color: #dc2626; }
+.tt-card.late { background: #fef2f2; }
+.tt-card.done { opacity: .65; border-right-color: #16a34a; }
+.tt-card.done .tt-title { text-decoration: line-through; }
+.tt-check { flex: 0 0 34px; width: 34px; height: 34px; border-radius: 50%; border: 3px solid #94a3b8; background: #fff; cursor: pointer; font-size: 18px; font-weight: 700; color: #fff; line-height: 1; }
+.tt-check:hover { border-color: #16a34a; background: #dcfce7; }
+.tt-card.done .tt-check { background: #16a34a; border-color: #16a34a; }
+.tt-body { flex: 1; min-width: 0; }
+.tt-title { font-weight: 700; font-size: 15.5px; }
+.tt-det { color: #475569; margin-top: 4px; font-size: 14px; }
+.tt-meta { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 13px; }

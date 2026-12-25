@@ -279,6 +279,7 @@ function renderLogin(msg) {
 
 const NAV = [
   { h: '#/today', t: 'مهامي اليوم', i: '📋' },
+  { h: '#/tasks', t: 'المهام المطلوبة', i: '📌' },
   { h: '#/leads', t: 'الطلاب والمتابعات', i: '👥' },
   { h: '#/daily', t: 'تقريري اليومي', i: '💬' },
   { h: '#/enrollments', t: 'التسجيلات والدفعات', i: '💳' },
@@ -339,7 +340,8 @@ function shell() {
    الموجّه (Router)
    --------------------------------------------------------------------- */
 const ROUTES = [
-  [/^#\/today$/, viewToday],
+  [/^#\/today$/, async m => { await viewToday(m); await myTasksBanner(m); }],
+  [/^#\/tasks$/, m => viewTasks(m)],
   [/^#\/leads(?:\?.*)?$/, viewLeads],
   [/^#\/lead\/([\w-]+)$/, viewLead],
   [/^#\/enrollments$/, viewEnrollments],
@@ -3990,6 +3992,132 @@ function viewConsultSources(main) {
       <a class="btn sm" target="_blank" rel="noopener" href="https://www.linkedin.com/search/results/companies/?keywords=${encodeURIComponent(q + (c ? ' ' + c : ''))}">in لينكدإن</a></div>`).join('') || '<p class="muted">لا اقتراحات لهذا القطاع.</p>';
   };
   $('#ss').onchange = drawQ; $('#city').oninput = drawQ; drawQ();
+}
+
+/* ---------------------------------------------------------------------
+   📌 المهام المطلوبة: الإدارة تكلّف الموظف، والموظف يشطب عند الإنجاز
+   --------------------------------------------------------------------- */
+const TT = { repeat: { none: 'مرة واحدة', daily: 'كل يوم', weekly: 'كل أسبوع', monthly: 'كل شهر' } };
+const ttDue = t => {
+  if (!t.due_date) return '<span class="muted">بدون موعد</span>';
+  const d = Math.round((new Date(t.due_date + 'T12:00:00') - new Date(today() + 'T12:00:00')) / 864e5);
+  const txt = d === 0 ? 'اليوم' : d === 1 ? 'غدًا' : d === -1 ? 'أمس' : d < 0 ? `متأخرة ${-d} يوم` : `بعد ${d} يوم`;
+  const cls = d < 0 ? 'b-bad' : d === 0 ? 'b-waiting' : 'b-ok';
+  return `<span class="badge ${cls}">${txt} · ${esc(t.due_date)}</span>`;
+};
+const ttSort = (a, b) => (a.priority === 'high' ? 0 : 1) - (b.priority === 'high' ? 0 : 1) || String(a.due_date || '9999').localeCompare(String(b.due_date || '9999'));
+function ttCard(t, showWho) {
+  const late = t.due_date && t.due_date < today() && t.status === 'open';
+  return `<div class="tt-card ${t.status === 'done' ? 'done' : ''} ${late ? 'late' : ''} ${t.priority === 'high' ? 'high' : ''}">
+    <button class="tt-check" data-ttdone="${t.id}" title="${t.status === 'done' ? 'إرجاعها مفتوحة' : 'تمّت'}">${t.status === 'done' ? '✓' : ''}</button>
+    <div class="tt-body">
+      <div class="tt-title">${t.priority === 'high' ? '🔴 ' : ''}${esc(t.title)}</div>
+      ${t.details ? `<div class="tt-det">${esc(t.details).replace(/\n/g, '<br>')}</div>` : ''}
+      <div class="tt-meta">${ttDue(t)}${t.repeat !== 'none' ? ` <span class="badge">🔁 ${TT.repeat[t.repeat]}</span>` : ''}
+        ${showWho ? ` <span class="muted">· ${esc(staffName(t.assigned_to))}</span>` : ''}
+        ${(t.requested_by || t.created_by) && (t.requested_by || t.created_by) !== t.assigned_to ? ` <span class="badge">طلبها: ${esc(staffName(t.requested_by || t.created_by))}</span>` : ''}
+        ${t.status === 'done' && t.done_at ? ` <span class="muted">· أُنجزت ${esc(fdt(t.done_at))}</span>` : ''}</div>
+      ${t.done_note ? `<div class="tt-det">📝 ${esc(t.done_note)}</div>` : ''}
+    </div>
+    ${isAdmin() || t.created_by === S.me.id ? `<div class="tt-act"><button class="btn sm" data-ttedit="${t.id}">تعديل</button></div>` : ''}
+  </div>`;
+}
+function ttForm(t = {}, after) {
+  const admin = isAdmin();
+  const people = S.staff.filter(p => p.active && p.role !== 'designer');
+  modal(t.id ? 'تعديل المهمة' : 'مهمة جديدة', `
+    <label class="full">المهمة *<input name="title" required value="${esc(t.title)}" placeholder="مثال: إصدار شهادات دفعة دبلوم التوحد"></label>
+    <label class="full">التفاصيل<textarea name="details" rows="3" placeholder="أي معلومة تحتاجها لإنجاز المهمة">${esc(t.details)}</textarea></label>
+    ${!admin ? `<label>من طلبها؟<select name="requested_by"><option value="">أنا (تذكير لنفسي)</option>${S.staff.filter(p => p.active && p.role === 'admin').map(p => `<option value="${p.id}" ${t.requested_by === p.id ? 'selected' : ''}>${esc(p.full_name)}</option>`).join('')}</select></label>` : ''}
+    ${admin ? `<label>لمن؟ *<select name="assigned_to" required>${people.map(p => `<option value="${p.id}" ${(t.assigned_to || S.ttFor) === p.id ? 'selected' : ''}>${esc(p.full_name)}</option>`).join('')}</select></label>` : ''}
+    <label>آخر موعد<input type="date" name="due_date" value="${esc(t.due_date || today())}"></label>
+    <label>الأهمية<select name="priority"><option value="normal">عادية</option><option value="high" ${t.priority === 'high' ? 'selected' : ''}>🔴 مهمة جدًا</option></select></label>
+    <label>التكرار<select name="repeat">${opts(TT.repeat, t.repeat || 'none')}</select></label>
+    ${t.id ? '<div class="full"><button type="button" class="btn sm danger" id="ttDel">حذف المهمة</button></div>' : ''}`,
+  async f => {
+    if (!admin) f.assigned_to = t.assigned_to || S.me.id;
+    else f.requested_by = t.requested_by || S.me.id;
+    const { error } = t.id ? await sb.from('team_tasks').update(f).eq('id', t.id) : await sb.from('team_tasks').insert(f);
+    if (fail(error)) return false;
+    toast(t.id ? 'تم الحفظ' : 'أُضيفت المهمة'); after ? after() : route();
+  }, t.id ? 'حفظ' : 'إضافة');
+  if ($('#ttDel')) $('#ttDel').onclick = async () => {
+    if (!confirm('حذف هذه المهمة؟')) return;
+    const { error } = await sb.from('team_tasks').delete().eq('id', t.id);
+    if (fail(error)) return;
+    $('.modal-bg').remove(); toast('حُذفت المهمة'); after ? after() : route();
+  };
+}
+async function ttToggle(t, after) {
+  if (t.status === 'open') {
+    modal('✓ تمّت المهمة', `<p class="full"><b>${esc(t.title)}</b></p>
+      <label class="full">ملاحظة (اختياري)<textarea name="done_note" rows="2" placeholder="مثال: أرسلت الشهادات على الجروب"></textarea></label>
+      ${t.repeat !== 'none' ? `<p class="muted full">هذه مهمة متكررة (${TT.repeat[t.repeat]})، وستظهر نسختها التالية تلقائيًا.</p>` : ''}`,
+    async f => {
+      const { error } = await sb.from('team_tasks').update({ status: 'done', done_note: f.done_note }).eq('id', t.id);
+      if (fail(error)) return false;
+      toast('أحسنت! 👏'); after ? after() : route();
+    }, 'تمّت ✓');
+  } else {
+    const { error } = await sb.from('team_tasks').update({ status: 'open' }).eq('id', t.id);
+    if (!fail(error)) { after ? after() : route(); }
+  }
+}
+function ttBind(root, list, after) {
+  $$('[data-ttdone]', root).forEach(b => b.onclick = e => { e.stopPropagation(); ttToggle(list.find(x => x.id === b.dataset.ttdone), after); });
+  $$('[data-ttedit]', root).forEach(b => b.onclick = e => { e.stopPropagation(); ttForm(list.find(x => x.id === b.dataset.ttedit), after); });
+}
+// في «مهامي اليوم»: مهامي المطلوبة أولًا
+async function myTasksBanner(main) {
+  if (isDesigner()) return;
+  const { data, error } = await sb.from('team_tasks').select('*').eq('assigned_to', S.me.id).eq('status', 'open');
+  if (error || !data || !data.length) return;
+  const list = data.sort(ttSort);
+  const late = list.filter(t => t.due_date && t.due_date <= today()).length;
+  const box = document.createElement('div');
+  box.className = 'tt-banner';
+  box.innerHTML = `<div class="tt-bh"><b>📌 مهامك المطلوبة (${list.length})</b>${late ? ` <span class="badge b-bad">${late} موعدها اليوم أو فات</span>` : ''} <a class="btn sm" href="#/tasks">عرض الكل</a></div>
+    ${list.slice(0, 5).map(t => ttCard(t, false)).join('')}`;
+  main.prepend(box);
+  ttBind(box, list);
+}
+async function viewTasks(main) {
+  const admin = isAdmin();
+  const show = S.ttShow || 'open';
+  if (admin && S.ttFor === undefined) S.ttFor = '';
+  let q = sb.from('team_tasks').select('*').order('due_date', { ascending: true, nullsFirst: false });
+  if (!admin) q = q.eq('assigned_to', S.me.id);
+  else if (S.ttFor) q = q.eq('assigned_to', S.ttFor);
+  if (show === 'open') q = q.eq('status', 'open');
+  else q = q.eq('status', 'done').gte('done_at', addDays(today(), -30));
+  const { data, error } = await q;
+  if (error) { main.innerHTML = `<div class="warn">جدول المهام غير موجود بعد. شغّل ملف supabase/22_team_tasks.sql<br><small>${esc(error.message)}</small></div>`; return; }
+  const list = (data || []).sort(show === 'open' ? ttSort : (a, b) => String(b.done_at).localeCompare(String(a.done_at)));
+  const people = S.staff.filter(p => p.active && p.role !== 'designer');
+  let body = '';
+  if (!list.length) body = `<div class="empty">${show === 'open' ? '🎉 لا توجد مهام مفتوحة' : 'لم تُنجز مهام خلال آخر 30 يومًا'}</div>`;
+  else if (admin && !S.ttFor) {
+    const by = {}; list.forEach(t => (by[t.assigned_to] ||= []).push(t));
+    body = Object.entries(by).map(([uid, ts]) => `<h2 style="margin-top:16px">${esc(staffName(uid))} <span class="muted" style="font-size:14px">(${ts.length})</span></h2>${ts.map(t => ttCard(t, false)).join('')}`).join('');
+  } else body = list.map(t => ttCard(t, false)).join('');
+  const open = show === 'open' ? list : [];
+  const late = open.filter(t => t.due_date && t.due_date < today()).length;
+  const todayN = open.filter(t => t.due_date === today()).length;
+  main.innerHTML = `<div class="head"><h1>📌 المهام المطلوبة</h1>
+    <div class="actions"><button class="btn primary" id="ttAdd">+ ${admin ? 'مهمة جديدة' : 'إضافة مهمة'}</button></div></div>
+    <p class="muted">${admin ? 'أضف مهمة لأي موظف بموعدها. تظهر له في أعلى «مهامي اليوم» حتى يشطبها، وتعرف هنا متى أنجزها.' : 'هذه المهام المطلوبة منك. إذا طلبت منك الإدارة شيئًا بالهاتف فأضفه من «+ إضافة مهمة» واختر من طلبها. اضغط الدائرة ⭕ عند الإنجاز، والمهام الحمراء موعدها فات.'}</p>
+    <div class="filters">
+      ${admin ? `<select id="ttFor"><option value="">كل الموظفين</option>${people.map(p => `<option value="${p.id}" ${S.ttFor === p.id ? 'selected' : ''}>${esc(p.full_name)}</option>`).join('')}</select>` : ''}
+      <select id="ttShow"><option value="open">المفتوحة</option><option value="done" ${show === 'done' ? 'selected' : ''}>المُنجزة (آخر 30 يومًا)</option></select></div>
+    ${show === 'open' ? `<div class="grid k4" style="margin-bottom:12px">
+      <div class="kpi"><div class="n">${open.length}</div><div class="l">مهام مفتوحة</div></div>
+      <div class="kpi orange"><div class="n">${todayN}</div><div class="l">موعدها اليوم</div></div>
+      <div class="kpi ${late ? 'red' : 'green'}"><div class="n">${late}</div><div class="l">متأخرة</div></div></div>` : ''}
+    <div id="ttList">${body}</div>`;
+  if ($('#ttFor')) $('#ttFor').onchange = e => { S.ttFor = e.target.value; route(); };
+  $('#ttShow').onchange = e => { S.ttShow = e.target.value; route(); };
+  $('#ttAdd').onclick = () => ttForm({});
+  ttBind(main, list);
 }
 
 sb.auth.onAuthStateChange((ev) => {
