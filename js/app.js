@@ -1,6 +1,6 @@
 /* =====================================================================
    نظام أوسيا — المرحلة الأولى
-   العملاء المحتملون، المتابعات، الدفعات (الشُّعب)، التسجيلات، الأقساط، الدفعات
+   الطلاب المحتملون، المتابعات، الدفعات (الشُّعب)، التسجيلات، الأقساط، الدفعات
    وصفحات الإدارة (لمعتصم وسالي فقط)
    ===================================================================== */
 (function () {
@@ -70,8 +70,8 @@ const handoffName = () => { const id = handoffTarget(); return id ? staffName(id
 const handoffPending = r => r.handed_at && (!r.last_contact_at || r.last_contact_at < r.handed_at) && !CLOSED.includes(r.status);
 const ago = ts => { const m = Math.max(0, Math.round((Date.now() - new Date(ts)) / 60000)); return m < 60 ? m + ' دقيقة' : m < 1440 ? Math.floor(m / 60) + ' ساعة' : Math.floor(m / 1440) + ' يوم'; };
 function handoffForm(lead, after) {
-  modal('تحويل العميل إلى بائع', `
-    <p class="full muted">سيظهر العميل فورًا في «مهامي اليوم» عند البائع، ويبقى مسجّلًا أنك أنت من جاب العميل.</p>
+  modal('تحويل الطالب إلى بائع', `
+    <p class="full muted">سيظهر الطالب فورًا في «مهامي اليوم» عند البائع، ويبقى مسجّلًا أنك أنت من جاب الطالب.</p>
     <label>حوّله إلى<select name="to" required>${staffOpts(handoffTarget() !== lead.owner_id ? handoffTarget() : '', 'اختر البائع')}</select></label>
     <label class="full">ماذا قال الطالب في المسنجر؟<textarea name="note" placeholder="مثال: يسأل عن السعر والتقسيط، يفضّل الاتصال بعد 5 مساءً">${esc(lead.handoff_note || '')}</textarea></label>`,
   async f => {
@@ -80,7 +80,7 @@ function handoffForm(lead, after) {
     if (!lead.referred_by) upd.referred_by = lead.owner_id || S.me.id;
     const { error } = await sb.from('leads').update(upd).eq('id', lead.id);
     if (fail(error)) return false;
-    toast('تم تحويل العميل إلى ' + staffName(f.to));
+    toast('تم تحويل الطالب إلى ' + staffName(f.to));
     after ? after() : route();
   }, 'تحويل');
 }
@@ -279,8 +279,7 @@ function renderLogin(msg) {
 
 const NAV = [
   { h: '#/today', t: 'مهامي اليوم', i: '📋' },
-  { h: '#/leads', t: 'العملاء والمتابعات', i: '👥' },
-  { h: '#/pipeline', t: 'لوحة مراحل البيع', i: '🧭' },
+  { h: '#/leads', t: 'الطلاب والمتابعات', i: '👥' },
   { h: '#/daily', t: 'تقريري اليومي', i: '💬' },
   { h: '#/enrollments', t: 'التسجيلات والدفعات', i: '💳' },
   { h: '#/certificates', t: 'الشهادات', i: '🎓', ops: true },
@@ -364,7 +363,7 @@ const ROUTES = [
   [/^#\/admin\/daily$/, viewAdminDaily, true],
   [/^#\/admin\/handoffs$/, viewHandoffs, true],
   [/^#\/daily$/, viewMyDaily],
-  [/^#\/pipeline$/, viewPipeline],
+  [/^#\/pipeline$/, () => { location.hash = '#/leads'; }],
   [/^#\/consult$/, m => viewConsult(m)],
   [/^#\/consult\/sources$/, m => viewConsultSources(m)],
   [/^#\/consult\/([\w-]+)$/, (m, id) => viewConsultAccount(m, id)],
@@ -450,16 +449,16 @@ async function viewToday(main) {
   main.innerHTML = `<div class="head"><h1>مهامي اليوم — ${esc(t)}</h1>
     <div class="actions"><select id="scope"><option value="mine">مهامي أنا</option><option value="all">كل الفريق</option>${S.staff.filter(p => p.active && p.id !== S.me.id && ['sales', 'operations'].includes(p.role)).map(p => `<option value="u:${p.id}">مهام ${esc(p.full_name)}</option>`).join('')}</select>
     ${isAdmin() ? '<button class="btn" id="newInv2">+ فاتورة جديدة</button>' : ''}
-    <a class="btn primary" href="#/leads?new=1" id="addLead">+ عميل جديد</a></div></div>
+    <a class="btn primary" href="#/leads?new=1" id="addLead">+ طالب جديد</a></div></div>
     <div class="grid k4">
       <div class="kpi orange"><div class="n">${follow.length - late.length}</div><div class="l">متابعات مستحقة اليوم</div></div>
       <div class="kpi red"><div class="n">${late.length}</div><div class="l">متابعات متأخرة</div></div>
-      <div class="kpi"><div class="n">${news.length}</div><div class="l">عملاء جدد لم يُتواصل معهم</div></div>
+      <div class="kpi"><div class="n">${news.length}</div><div class="l">طلاب جدد لم يُتواصل معهم</div></div>
       <div class="kpi red"><div class="n">${overdue.length}</div><div class="l">طلاب عليهم دفعات متأخرة</div></div>
     </div>
-    ${handed.length ? `<div class="warn"><b>🔔 عملاء محوّلون ولم يُتصل بهم بعد — ${handed.length}</b> (اتصل خلال ساعة من التحويل، ثم سجّل متابعة ليختفي التنبيه)</div>
+    ${handed.length ? `<div class="warn"><b>🔔 طلاب محوّلون ولم يُتصل بهم بعد — ${handed.length}</b> (اتصل خلال ساعة من التحويل، ثم سجّل متابعة ليختفي التنبيه)</div>
     ${table([
-      { t: 'العميل', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
       { t: 'البرنامج', f: r => esc(progName(r.program_id)) },
       { t: 'جابه', f: r => esc(staffName(r.referred_by)) },
       { t: 'حُوّل إلى', f: r => esc(staffName(r.owner_id)) },
@@ -469,7 +468,7 @@ async function viewToday(main) {
     ], handed, r => '#/lead/' + r.id)}` : ''}
     <h2>المتابعات المستحقة</h2>
     ${table([
-      { t: 'العميل', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
       { t: 'البرنامج', f: r => esc(progName(r.program_id)) },
       { t: 'الحالة', f: r => badge(L.status, r.status) },
       { t: 'موعد المتابعة', f: r => `<span class="${r.next_follow_up < t ? 'badge b-bad' : ''}">${esc(r.next_follow_up)}</span>` },
@@ -487,15 +486,15 @@ async function viewToday(main) {
     ], csDue, r => '#/consult/' + r.id)}` : ''}
     <h2>المتابعات القادمة (خلال 7 أيام) — ${upcoming.length}</h2>
     ${table([
-      { t: 'العميل', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
       { t: 'البرنامج', f: r => esc(progName(r.program_id)) },
       { t: 'الحالة', f: r => badge(L.status, r.status) },
       { t: 'موعد المتابعة', f: r => esc(r.next_follow_up) + (r.next_follow_up === addDays(t, 1) ? ' <span class="badge b-orange">غدًا</span>' : '') },
       { t: 'البائع', f: r => esc(staffName(r.owner_id)) }
     ], upcoming, r => '#/lead/' + r.id)}
-    <h2>عملاء جدد بانتظار أول تواصل</h2>
+    <h2>طلاب جدد بانتظار أول تواصل</h2>
     ${table([
-      { t: 'العميل', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
       { t: 'البرنامج', f: r => esc(progName(r.program_id)) },
       { t: 'المصدر', f: r => esc(L.source[r.source] || r.source) },
       { t: 'تاريخ الإضافة', f: r => esc(fdt(r.created_at)) },
@@ -532,7 +531,7 @@ async function viewToday(main) {
 }
 
 /* ---------------------------------------------------------------------
-   2) العملاء والمتابعات
+   2) الطلاب والمتابعات
    --------------------------------------------------------------------- */
 // أسماء الحسابات الإعلانية (متاحة لكل الموظفين بدون الأرقام المالية)
 async function adList() {
@@ -545,7 +544,7 @@ const adName = id => ((S.adList || []).find(a => a.id === id) || {}).name || '';
 async function leadForm(lead = {}, after) {
   await adList();
   const isNew = !lead.id;
-  modal(isNew ? 'عميل جديد' : 'تعديل بيانات العميل', `
+  modal(isNew ? 'طالب جديد' : 'تعديل بيانات الطالب', `
     <label>الاسم الكامل *<input name="full_name" required value="${esc(lead.full_name)}"></label>
     <label>رقم الهاتف / واتساب *<input name="phone" required dir="ltr" placeholder="+962 7..." value="${esc(lead.phone)}"></label>
     <label>الدولة<input name="country" value="${esc(lead.country)}"></label>
@@ -574,7 +573,7 @@ async function leadForm(lead = {}, after) {
       if (dup && dup.length && !confirm(`هذا الرقم مسجّل مسبقًا باسم "${dup[0].full_name}" مع ${staffName(dup[0].owner_id)}. هل تريد إضافته مرة أخرى؟`)) return false;
       const { data, error } = await sb.from('leads').insert(f).select('id').single();
       if (fail(error)) return false;
-      toast(hto ? 'تمت إضافة العميل وتحويله إلى ' + staffName(hto) : 'تمت إضافة العميل');
+      toast(hto ? 'تمت إضافة الطالب وتحويله إلى ' + staffName(hto) : 'تمت إضافة الطالب');
       location.hash = '#/lead/' + data.id;
     } else {
       f.updated_at = new Date().toISOString();
@@ -588,8 +587,8 @@ async function leadForm(lead = {}, after) {
 
 async function viewLeads(main) {
   const F = JSON.parse(sessionStorage.getItem('leadFilters') || '{}');
-  main.innerHTML = `<div class="head"><h1>العملاء والمتابعات</h1>
-    <div class="actions"><button class="btn" id="csv">تصدير Excel (CSV)</button><button class="btn primary" id="add">+ عميل جديد</button></div></div>
+  main.innerHTML = `<div class="head"><h1>الطلاب والمتابعات</h1>
+    <div class="actions"><button class="btn" id="csv">تصدير Excel (CSV)</button><button class="btn primary" id="add">+ طالب جديد</button></div></div>
     <div class="filters">
       <input id="q" placeholder="بحث بالاسم أو الرقم" value="${esc(F.q)}">
       <select id="fs">${opts(L.status, F.status, 'كل الحالات')}<option value="open" ${F.status === 'open' ? 'selected' : ''}>المفتوحة فقط</option></select>
@@ -719,7 +718,7 @@ async function viewLead(main, id) {
     if (!fail(error)) { toast('تم الحفظ'); route(); }
   };
   if ($('#del')) $('#del').onclick = async () => {
-    if (!confirm('حذف العميل وكل متابعاته نهائيًا؟')) return;
+    if (!confirm('حذف الطالب وكل متابعاته نهائيًا؟')) return;
     const { error, count } = await sb.from('leads').delete({ count: 'exact' }).eq('id', id);
     if (fail(error)) return;
     if (!count) return toast('الحذف مسموح للإدارة فقط', true);
@@ -870,7 +869,7 @@ async function viewEnrollment(main, id) {
   const b = bal || { paid: 0, balance: e.agreed_price, overdue: 0 };
   const paidFull = Number(b.balance) <= 0;
   main.innerHTML = `<div class="head"><h1>فاتورة ${esc(e.invoice_no)} ${badge(L.enroll, e.status)}</h1>
-    <div class="actions"><a class="btn" href="#/lead/${lead.id}">ملف العميل</a>${isAdmin() ? `<a class="btn" href="#/invoice/${e.id}">الفاتورة</a>` : ''}
+    <div class="actions"><a class="btn" href="#/lead/${lead.id}">ملف الطالب</a>${isAdmin() ? `<a class="btn" href="#/invoice/${e.id}">الفاتورة</a>` : ''}
     ${Number(b.overdue) > 0 ? waBtn(lead.phone, fillTpl('wa_payment_reminder', { name: lead.full_name, amount: b.overdue, program: progName(e.program_id), due: fdate(b.next_due_date) }), 'تذكير بالدفع') : ''}
     <button class="btn green" id="pay">+ تسجيل دفعة</button>
     ${isAdmin() ? '<button class="btn danger" id="del">حذف</button>' : ''}</div></div>
@@ -972,7 +971,7 @@ async function viewEnrollment(main, id) {
   };
 }
 
-/* فاتورة جديدة مباشرة من بيانات الطالب (تنشئ العميل والتسجيل والأقساط معًا) */
+/* فاتورة جديدة مباشرة من بيانات الطالب (تنشئ الطالب والتسجيل والأقساط معًا) */
 function newInvoiceForm() {
   const form = modal('فاتورة جديدة', `
     <label>اسم الطالب *<input name="full_name" required></label>
@@ -1264,7 +1263,7 @@ async function viewAdAccounts(main) {
       { t: '', f: r => `<button class="btn sm primary" data-up="${r.id}">تحديث</button> <button class="btn sm" data-log="${r.id}">السجل</button> <button class="btn sm" data-edit="${r.id}">تعديل</button>` }
     ], rows)}`;
 
-  // ===== تكلفة التسجيل: صرف الإعلانات مقابل العملاء والتسجيلات لكل برنامج =====
+  // ===== تكلفة التسجيل: صرف الإعلانات مقابل الطلاب والتسجيلات لكل برنامج =====
   const AF = S.adCostF || (S.adCostF = { from: today().slice(0, 8) + '01', to: today() });
   const costBox = document.createElement('div');
   costBox.innerHTML = `<h2 style="margin-top:22px">تكلفة التسجيل لكل برنامج</h2>
@@ -1309,8 +1308,8 @@ async function viewAdAccounts(main) {
       ${table([
         { t: 'البرنامج', f: o => o.id ? esc(progName(o.id)) : '<span class="muted">حساب بلا برنامج محدد</span>' },
         { t: 'الصرف', num: true, f: o => money(o.spend) },
-        { t: 'عملاء جدد', num: true, f: o => o.leads },
-        { t: 'تكلفة العميل', num: true, f: o => o.leads && o.spend > 0 ? money(Math.round(o.spend / o.leads * 100) / 100) : '—' },
+        { t: 'طلاب جدد', num: true, f: o => o.leads },
+        { t: 'تكلفة الطالب', num: true, f: o => o.leads && o.spend > 0 ? money(Math.round(o.spend / o.leads * 100) / 100) : '—' },
         { t: 'تسجيلات', num: true, f: o => o.regs },
         { t: 'تكلفة التسجيل', num: true, f: o => cpr(o.spend, o.regs) },
         { t: 'المبيعات', num: true, f: o => money(o.rev) },
@@ -1327,20 +1326,20 @@ async function viewAdAccounts(main) {
       <p class="muted">إذا أعلن أكثر من حساب عن البرنامج نفسه، تُقسم تسجيلات البرنامج بينها حسب نسبة صرف كل حساب. الأرخص تكلفة في الأعلى.</p>`;
   })().catch(err => { console.error(err); $('#acBody').innerHTML = `<div class="warn">تعذّر حساب التكلفة: ${esc(err.message)}</div>`; });
 
-  // ===== روابط التتبع + العملاء القادمون من كل حساب =====
+  // ===== روابط التتبع + الطلاب القادمون من كل حساب =====
   const trackBox = document.createElement('div');
   const base = location.origin + location.pathname.replace(/[^/]*$/, '') + 'register.html';
   trackBox.innerHTML = `<h2 style="margin-top:22px">روابط التتبع للإعلانات</h2>
-    <p class="muted">اصنع رابطًا لكل إعلان وضعه في الإعلان (زر «سجّل الآن» أو في أول رسالة). من يسجّل من الرابط يدخل النظام وحده كعميل جديد، مع اسم الحساب الإعلاني والحملة، ويوزَّع تلقائيًا على موظف مبيعات.</p>
+    <p class="muted">اصنع رابطًا لكل إعلان وضعه في الإعلان (زر «سجّل الآن» أو في أول رسالة). من يسجّل من الرابط يدخل النظام وحده كطالب جديد، مع اسم الحساب الإعلاني والحملة، ويوزَّع تلقائيًا على موظف مبيعات.</p>
     <div class="card"><form class="f" id="lk">
       <label>الحساب الإعلاني<select name="a"><option value="">—</option>${rows.filter(r => r.active).map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('')}</select></label>
       <label>المنصة<select name="s">${opts({ facebook: 'فيسبوك', instagram: 'إنستغرام', whatsapp: 'واتساب', messenger: 'ماسنجر', other: 'أخرى' }, 'facebook')}</select></label>
-      <label class="full">البرنامج (يظهر للعميل مباشرة)<select name="p">${programOpts(null, '— يختار العميل بنفسه —')}</select></label>
+      <label class="full">البرنامج (يظهر للطالب مباشرة)<select name="p">${programOpts(null, '— يختار الطالب بنفسه —')}</select></label>
       <label class="full">اسم الحملة أو الإعلان (اختياري)<input name="c" placeholder="مثال: إعلان فيديو ديسمبر"></label>
       <div class="full"><input id="lkOut" readonly dir="ltr" style="width:100%;background:#f6f8fb">
         <div class="actions" style="margin-top:6px"><button type="button" class="btn primary" id="lkCopy">نسخ الرابط</button><a class="btn" id="lkOpen" target="_blank" rel="noopener">فتح النموذج</a></div></div>
     </form></div>
-    <h2>العملاء القادمون من كل حساب (${esc(AF.from)} إلى ${esc(AF.to)})</h2>
+    <h2>الطلاب القادمون من كل حساب (${esc(AF.from)} إلى ${esc(AF.to)})</h2>
     <div id="srcBody"><div class="empty">جارٍ الحساب…</div></div>`;
   main.appendChild(trackBox);
   const lk = $('#lk');
@@ -1371,14 +1370,14 @@ async function viewAdAccounts(main) {
     }).filter(x => x.leads || x.spend).sort((a, b2) => b2.leads - a.leads);
     $('#srcBody').innerHTML = out.length ? table([
       { t: 'الحساب', f: x => `<b dir="ltr">${esc(x.name)}</b>` },
-      { t: 'عملاء جاؤوا منه', num: true, f: x => x.leads },
+      { t: 'طلاب جاؤوا منه', num: true, f: x => x.leads },
       { t: 'سجّلوا', num: true, f: x => x.regs },
       { t: 'نسبة التحويل', num: true, f: x => x.leads ? Math.round(x.regs * 100 / x.leads) + '%' : '—' },
       { t: 'الصرف', num: true, f: x => money(x.spend) },
-      { t: 'تكلفة العميل', num: true, f: x => x.leads && x.spend ? money(Math.round(x.spend / x.leads * 100) / 100) : '—' },
+      { t: 'تكلفة الطالب', num: true, f: x => x.leads && x.spend ? money(Math.round(x.spend / x.leads * 100) / 100) : '—' },
       { t: 'تكلفة التسجيل', num: true, f: x => x.regs && x.spend ? money(Math.round(x.spend / x.regs * 100) / 100) : '—' },
       { t: 'المبيعات', num: true, f: x => money(x.rev) }
-    ], out) : '<div class="empty">لا يوجد بعد عملاء مربوطون بحساب إعلاني في هذه الفترة. استخدم روابط التتبع، أو اختر الحساب الإعلاني في ملف العميل وفي التقرير اليومي.</div>';
+    ], out) : '<div class="empty">لا يوجد بعد طلاب مربوطون بحساب إعلاني في هذه الفترة. استخدم روابط التتبع، أو اختر الحساب الإعلاني في ملف الطالب وفي التقرير اليومي.</div>';
   })().catch(err => { console.error(err); $('#srcBody').innerHTML = `<div class="warn">${esc(err.message)}</div>`; });
 
   const norm = t => String(t || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim();
@@ -1480,7 +1479,7 @@ const CHAT_CLS = { registered: 'ok', reserved: 'reserved', interested: 'interest
 const chatBadge = r => `<span class="badge b-${CHAT_CLS[r] || 'new'}">${esc(CHAT_RESULT[r] || r)}</span>`;
 const hhmm = t => t ? new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: CFG.TIMEZONE || 'Asia/Amman' }) : '';
 
-// النتائج التي تحتاج متابعة: تُنشئ/تحدّث ملف العميل وتضع موعد متابعة يظهر في «مهامي اليوم»
+// النتائج التي تحتاج متابعة: تُنشئ/تحدّث ملف الطالب وتضع موعد متابعة يظهر في «مهامي اليوم»
 const CHAT_FOLLOW = ['interested', 'price', 'time', 'reserved', 'info', 'no_reply'];
 const CHAT_LEAD_STATUS = { interested: 'interested', price: 'interested', time: 'interested', reserved: 'reserved', info: 'contacted', no_reply: 'contacted', not_interested: 'not_interested' };
 const CHAT_SOURCE = { whatsapp: 'whatsapp', messenger: 'messenger', instagram: 'instagram', call: 'other', other: 'other' };
@@ -1522,19 +1521,19 @@ async function chatForm(c, onDone) {
   const form = modal(isNew ? 'محادثة جديدة' : 'تعديل المحادثة', `
     <label>نتيجة المحادثة *<select name="result" required>${opts(CHAT_RESULT, c.result, 'اختر النتيجة')}</select></label>
     <label>القناة<select name="channel">${opts(L.channel, c.channel || 'whatsapp')}</select></label>
-    <label>اسم العميل<input name="contact_name" value="${esc(c.contact_name || '')}"></label>
+    <label>اسم الطالب<input name="contact_name" value="${esc(c.contact_name || '')}"></label>
     <label>الهاتف<input name="phone" dir="ltr" value="${esc(c.phone || '')}"></label>
     <label class="full">الدورة / الدبلوم الذي سأل عنه<select name="program_id">${programOpts(c.program_id, '— غير محدد —')}</select></label>
     <label>من أي إعلان جاء؟<select name="ad_account_id">${adOpts(c.ad_account_id)}</select></label>
     <label>التاريخ<input type="date" name="log_date" value="${esc(c.log_date || today())}"></label>
     ${isNew ? `<label id="nfWrap">موعد المتابعة القادمة<input type="date" name="next_follow_up" value="${esc(addDays(today(), 1))}"></label>` : ''}
     <label class="full">ملاحظات<textarea name="notes" placeholder="مثال: سأل عن التقسيط، سيرد بعد الراتب">${esc(c.notes || '')}</textarea></label>
-    ${isNew ? `<p class="muted full" id="nfHint">إذا كتبت الهاتف وكانت النتيجة تحتاج متابعة، يُضاف العميل تلقائيًا إلى «العملاء والمتابعات» ويظهر في «مهامي اليوم» بموعد المتابعة.</p>
+    ${isNew ? `<p class="muted full" id="nfHint">إذا كتبت الهاتف وكانت النتيجة تحتاج متابعة، يُضاف الطالب تلقائيًا إلى «الطلاب والمتابعات» ويظهر في «مهامي اليوم» بموعد المتابعة.</p>
       <label class="chk full"><input type="checkbox" name="again" checked> بعد الحفظ افتح محادثة جديدة مباشرة</label>` : ''}`,
   async f => {
     const again = f.again; delete f.again;
     if (isNew) {
-      if (CHAT_FOLLOW.includes(f.result) && !f.phone && !confirm('لم تكتب رقم الهاتف، لذلك لن يُضاف العميل إلى المتابعات. هل تريد الحفظ هكذا؟')) return false;
+      if (CHAT_FOLLOW.includes(f.result) && !f.phone && !confirm('لم تكتب رقم الهاتف، لذلك لن يُضاف الطالب إلى المتابعات. هل تريد الحفظ هكذا؟')) return false;
       if (f.phone) f.lead_id = await linkChatToLead(f);
       f.ad_account_id = f.ad_account_id || null;
       if (!CHAT_FOLLOW.includes(f.result)) f.next_follow_up = null;
@@ -1542,7 +1541,7 @@ async function chatForm(c, onDone) {
     const q = isNew ? sb.from('chat_logs').insert(f) : sb.from('chat_logs').update(f).eq('id', c.id);
     const { error } = await q;
     if (fail(error)) return false;
-    toast(f.lead_id ? 'تم الحفظ، وأُضيف العميل إلى المتابعات' : 'تم الحفظ');
+    toast(f.lead_id ? 'تم الحفظ، وأُضيف الطالب إلى المتابعات' : 'تم الحفظ');
     onDone();
     if (isNew && again) setTimeout(() => chatForm({ channel: f.channel, program_id: f.program_id, log_date: f.log_date }, onDone), 50);
   });
@@ -1571,7 +1570,7 @@ function chatTable(rows, withStaff) {
   return table([
     ...(withStaff ? [{ t: 'الموظف', f: r => esc(staffName(r.staff_id)) }] : []),
     { t: 'التاريخ', f: r => `${esc(r.log_date)} <span class="muted">${hhmm(r.created_at)}</span>` },
-    { t: 'العميل', f: r => (r.lead_id ? `<a href="#/lead/${r.lead_id}">${esc(r.contact_name || 'ملف العميل')}</a>` : esc(r.contact_name || '—')) + (r.phone ? `<br><span class="muted" dir="ltr">${esc(r.phone)}</span>` : '') },
+    { t: 'الطالب', f: r => (r.lead_id ? `<a href="#/lead/${r.lead_id}">${esc(r.contact_name || 'ملف الطالب')}</a>` : esc(r.contact_name || '—')) + (r.phone ? `<br><span class="muted" dir="ltr">${esc(r.phone)}</span>` : '') },
     { t: 'القناة', f: r => esc(L.channel[r.channel] || r.channel) },
     { t: 'البرنامج', f: r => esc(r.program_id ? progName(r.program_id) : '—') },
     { t: 'النتيجة', f: r => chatBadge(r.result) },
@@ -1641,9 +1640,9 @@ async function viewHandoffs(main) {
     };
     const avg = a => a.length ? a.reduce((s, v) => s + v, 0) / a.length : null;
     const pct = (a, b) => b ? Math.round(100 * a / b) + '%' : '—';
-    $('#ho').innerHTML = `<h2>حسب من جاب العميل</h2>` + table([
+    $('#ho').innerHTML = `<h2>حسب من جاب الطالب</h2>` + table([
       { t: 'الموظفة', f: r => esc(staffName(r.id)) },
-      { t: 'عملاء حوّلتهم', num: true, f: r => r.n },
+      { t: 'طلاب حوّلتهم', num: true, f: r => r.n },
       { t: 'تم الاتصال بهم', num: true, f: r => r.called },
       { t: 'بانتظار اتصال', num: true, f: r => r.waiting ? `<span class="badge b-bad">${r.waiting}</span>` : 0 },
       { t: 'سجّلوا', num: true, f: r => r.enrolled },
@@ -1651,14 +1650,14 @@ async function viewHandoffs(main) {
       { t: 'غير مهتم / ضائع', num: true, f: r => r.lost }
     ], group('referred_by')) + `<h2>حسب البائع المستلم</h2>` + table([
       { t: 'البائع', f: r => esc(staffName(r.id)) },
-      { t: 'عملاء استلمهم', num: true, f: r => r.n },
+      { t: 'طلاب استلمهم', num: true, f: r => r.n },
       { t: 'اتصل بهم', num: true, f: r => r.called },
       { t: 'لم يتصل بعد', num: true, f: r => r.waiting ? `<span class="badge b-bad">${r.waiting}</span>` : 0 },
       { t: 'متوسط وقت أول اتصال', num: true, f: r => fmtM(avg(r.tm)) },
       { t: 'سجّلوا', num: true, f: r => r.enrolled },
       { t: 'نسبة الإغلاق', num: true, f: r => pct(r.enrolled, r.n) }
     ], group('owner_id')) + `<h2>كل التحويلات — ${rows.length}</h2>` + table([
-      { t: 'العميل', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
       { t: 'البرنامج', f: r => esc(progName(r.program_id)) },
       { t: 'جابه', f: r => esc(staffName(r.referred_by)) },
       { t: 'البائع', f: r => esc(staffName(r.owner_id)) },
@@ -2026,7 +2025,7 @@ function certStudentForm(body) {
   pf.addEventListener('change', sync); sync();
 }
 
-/* رحلة العميل: مراحل البيع + خط زمني واحد لكل ما حدث معه */
+/* رحلة الطالب: مراحل البيع + خط زمني واحد لكل ما حدث معه */
 function leadJourney(lead, fus, ens, pays, chats, bals) {
   const act = ens.filter(e => !['withdrawn', 'refunded'].includes(e.status));
   const paidAny = pays.length > 0;
@@ -2037,7 +2036,7 @@ function leadJourney(lead, fus, ens, pays, chats, bals) {
   const interested = ['interested', 'waiting', 'reserved', 'enrolled'].includes(lead.status) || act.length > 0;
   const lost = ['not_interested', 'lost'].includes(lead.status);
   const steps = [
-    ['وصل العميل', true], ['تم التواصل', touched], ['مهتم', interested], ['فاتورة / حجز', act.length > 0],
+    ['وصل الطالب', true], ['تم التواصل', touched], ['مهتم', interested], ['فاتورة / حجز', act.length > 0],
     ['دفع أول دفعة', paidAny], ['سدّد كامل المبلغ', paidFull], ['أكمل الحضور', att], ['استلم الشهادة', cert]
   ];
   const cur = steps.reduce((k, st, i) => st[1] ? i : k, 0);
@@ -2045,7 +2044,7 @@ function leadJourney(lead, fus, ens, pays, chats, bals) {
   const firstEn = act.length ? act.map(e => e.created_at).sort()[0] : null;
   const firstPay = paidAny ? pays.map(p => p.paid_at).sort()[0] : null;
   const ev = [];
-  ev.push({ t: lead.created_at, i: '🟢', h: `وصل العميل من ${L.source[lead.source] || lead.source}${lead.ad_account_id ? ' — حساب ' + adName(lead.ad_account_id) : ''}${lead.campaign ? ' — ' + lead.campaign : ''}`, d: `${lead.created_by ? 'أضافه ' + staffName(lead.created_by) : 'سجّل بنفسه من رابط الإعلان'}${lead.program_id ? ' — سأل عن ' + progName(lead.program_id) : ''}` });
+  ev.push({ t: lead.created_at, i: '🟢', h: `وصل الطالب من ${L.source[lead.source] || lead.source}${lead.ad_account_id ? ' — حساب ' + adName(lead.ad_account_id) : ''}${lead.campaign ? ' — ' + lead.campaign : ''}`, d: `${lead.created_by ? 'أضافه ' + staffName(lead.created_by) : 'سجّل بنفسه من رابط الإعلان'}${lead.program_id ? ' — سأل عن ' + progName(lead.program_id) : ''}` });
   chats.forEach(c => ev.push({ t: c.created_at, i: '💬', h: `محادثة (${L.channel[c.channel] || c.channel}): ${CHAT_RESULT[c.result] || c.result}`, d: [staffName(c.staff_id), c.notes].filter(Boolean).join(' — ') }));
   fus.forEach(x => ev.push({ t: x.created_at, i: '📞', h: `متابعة (${L.channel[x.channel] || ''})${x.result ? ': ' + x.result : ''}`, d: [staffName(x.by_id), x.notes, x.next_follow_up ? 'المتابعة التالية: ' + x.next_follow_up : ''].filter(Boolean).join(' — ') }));
   ens.forEach(e => {
@@ -2055,22 +2054,22 @@ function leadJourney(lead, fus, ens, pays, chats, bals) {
   pays.forEach(p => ev.push({ t: p.paid_at + 'T' + (p.created_at ? String(p.created_at).slice(11, 19) : '12:00:00'), i: '💵', h: `دفعة ${money(p.amount)} — سند ${p.receipt_no}`, d: (p.verified ? 'مؤكدة' : 'بانتظار التأكيد') + ' — سجّلها ' + staffName(p.created_by), href: canVerify() ? '#/receipt/' + p.id : null }));
   ev.sort((a, b) => String(b.t).localeCompare(String(a.t)));
   const stat = [
-    ['عمر العميل في النظام', days(lead.created_at, new Date()) + ' يوم'],
+    ['عمر الطالب في النظام', days(lead.created_at, new Date()) + ' يوم'],
     ['عدد مرات التواصل', fus.length + chats.length],
     ['من الوصول إلى الفاتورة', firstEn ? days(lead.created_at, firstEn) + ' يوم' : '—'],
     ['من الفاتورة إلى أول دفعة', firstEn && firstPay ? days(firstEn, firstPay) + ' يوم' : '—']
   ];
-  return `<h2>رحلة العميل</h2>
+  return `<h2>رحلة الطالب</h2>
     <div class="card"><div class="jr ${lost ? 'lost' : ''}">${steps.map((st, i) => `<div class="jr-s ${st[1] ? 'done' : ''} ${i === cur ? 'cur' : ''}"><span class="dot">${st[1] ? '✓' : i + 1}</span><span class="lb">${esc(st[0])}</span></div>`).join('')}</div>
       ${lost ? `<div class="warn" style="margin-top:10px">توقفت الرحلة: ${esc(L.status[lead.status])}${lead.objection ? ' — الاعتراض: ' + esc(L.objection[lead.objection]) : ''}</div>` : ''}
       <div class="table-wrap" style="margin-top:12px"><table><tbody><tr>${stat.map(x => `<td><span class="muted">${esc(x[0])}</span><br><b>${esc(String(x[1]))}</b></td>`).join('')}</tr></tbody></table></div></div>
-    <h2>كل ما حدث مع العميل (${ev.length})</h2>
+    <h2>كل ما حدث مع الطالب (${ev.length})</h2>
     <ul class="timeline">${ev.map(x => `<li><div class="meta">${x.i} ${esc(fdt(x.t))}</div><b>${x.href ? `<a href="${x.href}">${esc(x.h)}</a>` : esc(x.h)}</b>${x.d ? `<br>${esc(x.d)}` : ''}</li>`).join('')}</ul>`;
 }
 
 
 /* ---------------------------------------------------------------------
-   لوحة مراحل البيع: كل عميل بطاقة في عمود حالته. اسحب البطاقة لتغيير المرحلة
+   لوحة مراحل البيع: كل طالب بطاقة في عمود حالته. اسحب البطاقة لتغيير المرحلة
    --------------------------------------------------------------------- */
 const PIPE = ['new', 'contacted', 'interested', 'waiting', 'reserved', 'enrolled'];
 async function viewPipeline(main) {
@@ -2100,13 +2099,13 @@ async function viewPipeline(main) {
   };
   const late = rows.filter(r => r.status !== 'enrolled' && r.next_follow_up && r.next_follow_up < t).length;
   const noDate = rows.filter(r => r.status !== 'enrolled' && !r.next_follow_up).length;
-  main.innerHTML = `<div class="head"><h1>لوحة مراحل البيع</h1><a class="btn primary" href="#/leads?new=1">+ عميل جديد</a></div>
+  main.innerHTML = `<div class="head"><h1>لوحة مراحل البيع</h1><a class="btn primary" href="#/leads?new=1">+ طالب جديد</a></div>
     <div class="filters">
       <input id="pq" type="search" placeholder="🔍 بحث بالاسم أو الرقم" value="${esc(F.q)}">
       <select id="po">${staffOpts(F.owner, 'كل البائعين')}</select>
       <select id="pp">${programOpts(F.program, 'كل البرامج')}</select>
     </div>
-    <p class="muted">اسحب البطاقة إلى عمود آخر لتغيير مرحلة العميل (أو غيّرها من القائمة أسفل البطاقة). ${late ? `<b class="red">${late} عميل متابعته متأخرة.</b>` : ''} ${noDate ? `<b class="orange">${noDate} عميل بلا موعد متابعة.</b>` : ''} عمود «مسجّل» يعرض آخر 30 يومًا.</p>
+    <p class="muted">اسحب البطاقة إلى عمود آخر لتغيير مرحلة الطالب (أو غيّرها من القائمة أسفل البطاقة). ${late ? `<b class="red">${late} طالب متابعته متأخرة.</b>` : ''} ${noDate ? `<b class="orange">${noDate} طالب بلا موعد متابعة.</b>` : ''} عمود «مسجّل» يعرض آخر 30 يومًا.</p>
     <div class="board">${PIPE.map(s => {
       const col = rows.filter(r => r.status === s);
       return `<div class="col" data-col="${s}"><div class="ch">${esc(L.status[s])} <span class="badge">${col.length}</span></div>${col.map(card).join('') || '<div class="empty sm">—</div>'}</div>`;
@@ -2118,7 +2117,7 @@ async function viewPipeline(main) {
     const { error } = await sb.from('leads').update(upd).eq('id', id);
     if (fail(error)) return;
     await sb.from('follow_ups').insert({ lead_id: id, channel: 'other', result: `نُقل من «${L.status[r.status]}» إلى «${L.status[status]}»`, next_follow_up: CLOSED.includes(status) ? null : r.next_follow_up });
-    toast('تم نقل العميل إلى ' + L.status[status]); route();
+    toast('تم نقل الطالب إلى ' + L.status[status]); route();
   };
   $$('.pc', main).forEach(c => c.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', c.dataset.id); c.classList.add('drag'); }));
   $$('.pc', main).forEach(c => c.addEventListener('dragend', () => c.classList.remove('drag')));
@@ -3050,6 +3049,7 @@ function cohortForm(c = {}) {
   ['start_date', 'sessions_count', 'time_from', 'time_to', ...[0, 1, 2, 3, 4, 5, 6].map(d => 'day_' + d)].forEach(n => $(`[name=${n}]`, form).addEventListener('change', recalc));
   $('[name=sessions_count]', form).addEventListener('input', recalc);
   if (c.id && dw.length && c.sessions_count) recalc();
+  progPicker(form);
   return form;
 }
 
@@ -3119,6 +3119,8 @@ async function viewSchedule(main) {
       <div class="kpi"><div class="n">${Math.round(monthHours * 10) / 10}</div><div class="l">ساعات تدريب هذا الشهر</div></div>
     </div>
     ${can && missing.length ? `<div class="warn">${missing.length} دفعة ينقصها الأيام أو الساعات أو عدد الجلسات، فلا تظهر كاملة في التقويم: ${missing.map(c => `<a href="#" data-ed="${c.id}">${esc(progName(c.program_id))}</a>`).join('، ')}</div>` : ''}
+    <div class="filters"><input id="schQ" type="search" placeholder="🔍 ابحث عن دورة أو دبلوم لمعرفة وقتها ومعلوماتها (في كل الأشهر القادمة والحالية)" style="min-width:420px;font-size:16px"></div>
+    <div id="schRes"></div>
     <div class="cal"><div class="cal-h">${[6, 0, 1, 2, 3, 4, 5].map(d => `<div>${WDAYS[d]}</div>`).join('')}</div><div class="cal-g">${cells}</div></div>
     <h2 style="margin-top:20px">تفاصيل الدورات في ${esc(monthName)}</h2>
     ${table([
@@ -3135,6 +3137,37 @@ async function viewSchedule(main) {
       { t: 'الطلاب', num: true, f: c => (sm[c.id] || {}).enrolled || 0 },
       { t: '', f: c => can ? `<button class="btn sm" data-ed="${c.id}">تعديل</button>` : '' }
     ], rows)}`;
+  const nrm = t => String(t || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim();
+  let allC = null;
+  $('#schQ').oninput = async e => {
+    const v = nrm(e.target.value);
+    const box = $('#schRes');
+    if (v.length < 2) { box.innerHTML = ''; return; }
+    if (!allC) {
+      const { data } = await sb.from('cohorts').select('*').neq('status', 'cancelled').order('start_date');
+      allC = (data || []).map(c => { const ss = cohortSessions(c); return { ...c, _s: ss, _h: sessHours(c), _end: c.end_date || ss[ss.length - 1] || c.start_date }; })
+        .filter(c => !c._end || c._end >= today() || !c.start_date);
+    }
+    const hits = allC.filter(c => nrm(progName(c.program_id) + ' ' + (c.title || '') + ' ' + (c.trainer_name || '')).includes(v));
+    const fmtD = d => d ? new Date(d + 'T12:00:00').toLocaleDateString('ar', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : 'غير محدد';
+    box.innerHTML = hits.length ? hits.map(c => {
+      const next = c._s.find(d => d >= today());
+      return `<div class="card" style="margin-bottom:10px">
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><b style="font-size:16px">${esc(progName(c.program_id))}</b>${badge(L.cohort, c.status)}</div>
+        ${c.title ? `<div class="muted">${esc(c.title)}</div>` : ''}
+        <div class="table-wrap" style="margin-top:8px"><table><tbody>
+          <tr><th>الأيام</th><td>${(c.days_of_week || []).length ? esc(c.days_of_week.map(d => WDAYS[d]).join('، ')) : 'غير محدد'}</td></tr>
+          <tr><th>الساعة (بتوقيت الأردن)</th><td dir="ltr" style="text-align:right">${c.time_from ? esc(c.time_from.slice(0, 5) + ' – ' + (c.time_to || '').slice(0, 5)) : 'غير محدد'}</td></tr>
+          <tr><th>تاريخ البدء</th><td>${esc(fmtD(c.start_date))}</td></tr>
+          <tr><th>تاريخ الانتهاء</th><td>${esc(fmtD(c._end))}</td></tr>
+          <tr><th>الجلسة القادمة</th><td>${next ? esc(fmtD(next)) : '—'}</td></tr>
+          <tr><th>عدد الجلسات / مجموع الساعات</th><td>${esc(c.sessions_count || (c._s.length > 1 ? c._s.length : '—'))} / ${esc(c.total_hours || (c._h && c._s.length > 1 ? Math.round(c._h * c._s.length * 10) / 10 : '—'))}</td></tr>
+          <tr><th>المدرب</th><td>${esc(c.trainer_name || '—')}</td></tr>
+          ${c.schedule_text ? `<tr><th>ملاحظة المواعيد</th><td>${esc(c.schedule_text)}</td></tr>` : ''}
+        </tbody></table></div>
+        <a class="btn sm" href="#/cohort/${c.id}" style="margin-top:8px">فتح صفحة الدفعة</a></div>`;
+    }).join('') : '<div class="empty">لا توجد دفعة حالية أو قادمة بهذا الاسم.</div>';
+  };
   const go = v => { S.schedYm = v; route(); };
   $('#mPick').onchange = e => e.target.value && go(e.target.value);
   $('#mPrev').onclick = () => go(addDays(m1, -1).slice(0, 7));
@@ -3222,7 +3255,7 @@ async function viewCohort(main, id) {
     ], ens || [], r => '#/enrollment/' + r.enrollment_id)}
     <h2>قائمة الانتظار لهذه الدفعة</h2>
     ${table([
-      { t: 'العميل', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
       { t: 'الحالة', f: r => badge(L.status, r.status) },
       { t: 'البائع', f: r => esc(staffName(r.owner_id)) },
       { t: 'المتابعة القادمة', f: r => esc(r.next_follow_up || '—') },
@@ -3230,7 +3263,7 @@ async function viewCohort(main, id) {
     ], waiting || [], r => '#/lead/' + r.id)}
     <h2>مهتمون بنفس البرنامج غير مرتبطين بدفعة</h2>
     ${table([
-      { t: 'العميل', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
       { t: 'الحالة', f: r => badge(L.status, r.status) },
       { t: 'البائع', f: r => esc(staffName(r.owner_id)) },
       { t: 'أُضيف', f: r => esc(fdate(r.created_at)) },
@@ -3419,22 +3452,22 @@ async function viewReports(main) {
     const profit = Number(r.revenue) - Number(r.expenses);
     const conv = r.leads ? Math.round(r.enrollments / r.leads * 1000) / 10 : 0;
     $('#rep').innerHTML = `<div class="grid k4">
-      <div class="kpi"><div class="n">${r.leads}</div><div class="l">عملاء جدد</div></div>
+      <div class="kpi"><div class="n">${r.leads}</div><div class="l">طلاب جدد</div></div>
       <div class="kpi"><div class="n">${r.enrollments}</div><div class="l">تسجيلات جديدة (${conv}% تحويل)</div></div>
       <div class="kpi green"><div class="n">${money(r.revenue)}</div><div class="l">الإيرادات (المؤكد منها ${money(r.revenue_verified)})</div></div>
       <div class="kpi red"><div class="n">${money(r.expenses)}</div><div class="l">المصاريف</div></div>
       <div class="kpi ${profit >= 0 ? 'green' : 'red'}"><div class="n">${money(profit)}</div><div class="l">صافي الربح</div></div></div>
       <h2>أداء فريق المبيعات</h2>${table([
-        { t: 'البائع', f: x => esc(x.name) }, { t: 'عملاء جدد', num: true, f: x => x.leads },
+        { t: 'البائع', f: x => esc(x.name) }, { t: 'طلاب جدد', num: true, f: x => x.leads },
         { t: 'تسجيلات', num: true, f: x => x.enrollments }, { t: 'التحصيل', num: true, f: x => money(x.revenue) }
       ], (r.by_seller || []).filter(x => x.leads || x.enrollments || Number(x.revenue)))}
       <h2>الربح حسب البرنامج</h2>${table([
-        { t: 'البرنامج', f: x => esc(x.name) }, { t: 'عملاء', num: true, f: x => x.leads }, { t: 'تسجيلات', num: true, f: x => x.enrollments },
+        { t: 'البرنامج', f: x => esc(x.name) }, { t: 'طلاب', num: true, f: x => x.leads }, { t: 'تسجيلات', num: true, f: x => x.enrollments },
         { t: 'الإيراد', num: true, f: x => money(x.revenue) }, { t: 'المصاريف', num: true, f: x => money(x.expenses) },
         { t: 'الربح', num: true, f: x => money(Number(x.revenue) - Number(x.expenses)) }
       ], r.by_program || [])}
       <div class="grid c2"><div><h2>الاعتراضات</h2>${table([{ t: 'الاعتراض', f: x => esc(L.objection[x.objection] || x.objection) }, { t: 'العدد', num: true, f: x => x.n }], r.objections || [])}</div>
-      <div><h2>مصادر العملاء</h2>${table([{ t: 'المصدر', f: x => esc(L.source[x.source] || x.source) }, { t: 'عملاء', num: true, f: x => x.n }, { t: 'سجّلوا', num: true, f: x => x.enrolled }], r.sources || [])}</div></div>`;
+      <div><h2>مصادر الطلاب</h2>${table([{ t: 'المصدر', f: x => esc(L.source[x.source] || x.source) }, { t: 'طلاب', num: true, f: x => x.n }, { t: 'سجّلوا', num: true, f: x => x.enrolled }], r.sources || [])}</div></div>`;
   };
   $('#go').onclick = run;
   await run();
@@ -3479,7 +3512,7 @@ async function viewUsers(main) {
   await loadShared();
   main.innerHTML = `<div class="head"><h1>الموظفون والصلاحيات</h1><button class="btn primary" id="add">+ حساب موظف</button></div>
     <div class="ok-box">أي حساب جديد يكون <b>موقوفًا</b> حتى تفعّله من هنا. صفحات الإدارة والمصاريف والتقارير لا تظهر إلا لدور "إدارة".</div>
-    <div class="card" style="margin-bottom:12px"><label>↪️ مستلم تحويلات المسنجر (زر «تحويل لـ…» في صفحة العميل)
+    <div class="card" style="margin-bottom:12px"><label>↪️ مستلم تحويلات المسنجر (زر «تحويل لـ…» في صفحة الطالب)
       <select id="hoUser">${staffOpts(handoffTarget(), '— لا أحد (يختفي زر التحويل) —')}</select></label></div>
     ${table([
       { t: 'الاسم', f: r => esc(r.full_name) }, { t: 'البريد', f: r => `<span dir="ltr">${esc(r.email)}</span>` },
@@ -3503,10 +3536,10 @@ async function viewUsers(main) {
       <label class="chk"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> الحساب مفعّل</label>
       <label class="chk"><input type="checkbox" name="can_consult" ${u.can_consult ? 'checked' : ''}> يرى قسم الاستشارات للشركات</label>
       <div class="muted full" style="line-height:1.9">
-        <b>مبيعات:</b> كل صفحات الفريق (العملاء، المتابعات، التسجيلات، الدفعات، التقرير اليومي، البرامج، الكتيبات)، ويدخل في التوزيع التلقائي لعملاء الإعلانات ويمكن اختياره مستلمًا لتحويلات المسنجر.<br>
-        <b>متابعة وشهادات:</b> كل ما تراه المبيعات <u>بالإضافة إلى</u> صفحة الشهادات وتأكيد الدفعات، لكنه لا يأخذ عملاء الإعلانات تلقائيًا.<br>
+        <b>مبيعات:</b> كل صفحات الفريق (الطلاب، المتابعات، التسجيلات، الدفعات، التقرير اليومي، البرامج، الكتيبات)، ويدخل في التوزيع التلقائي لطلاب الإعلانات ويمكن اختياره مستلمًا لتحويلات المسنجر.<br>
+        <b>متابعة وشهادات:</b> كل ما تراه المبيعات <u>بالإضافة إلى</u> صفحة الشهادات وتأكيد الدفعات، لكنه لا يأخذ طلاب الإعلانات تلقائيًا.<br>
         <b>إدارة:</b> كل شيء، ومنها المال والرواتب والإعدادات.<br>
-        <b>تصميم:</b> صفحة «كتيبات الدورات» فقط (رفع وتحميل)، ولا يرى أي عميل أو رقم.<br>
+        <b>تصميم:</b> صفحة «كتيبات الدورات» فقط (رفع وتحميل)، ولا يرى أي طالب أو رقم.<br>
         وعلامة «الاستشارات» تضيف قسم الاستشارات للشركات لأي دور.</div>`,
     async f => {
       if (u.id === S.me.id && (f.role !== 'admin' || !f.active)) { toast('لا يمكنك إزالة صلاحية الإدارة عن نفسك', true); return false; }
@@ -3522,14 +3555,14 @@ async function viewUsers(main) {
     <label>الدور<select name="role">${opts(L.role, 'sales')}</select></label>
     <label class="chk"><input type="checkbox" name="can_consult"> يرى قسم الاستشارات للشركات</label>
     <div class="muted full" style="line-height:1.9">
-        <b>مبيعات:</b> كل صفحات الفريق (العملاء، المتابعات، التسجيلات، الدفعات، التقرير اليومي، البرامج، الكتيبات)، ويدخل في التوزيع التلقائي لعملاء الإعلانات ويمكن اختياره مستلمًا لتحويلات المسنجر.<br>
-        <b>متابعة وشهادات:</b> كل ما تراه المبيعات <u>بالإضافة إلى</u> صفحة الشهادات وتأكيد الدفعات، لكنه لا يأخذ عملاء الإعلانات تلقائيًا.<br>
+        <b>مبيعات:</b> كل صفحات الفريق (الطلاب، المتابعات، التسجيلات، الدفعات، التقرير اليومي، البرامج، الكتيبات)، ويدخل في التوزيع التلقائي لطلاب الإعلانات ويمكن اختياره مستلمًا لتحويلات المسنجر.<br>
+        <b>متابعة وشهادات:</b> كل ما تراه المبيعات <u>بالإضافة إلى</u> صفحة الشهادات وتأكيد الدفعات، لكنه لا يأخذ طلاب الإعلانات تلقائيًا.<br>
         <b>إدارة:</b> كل شيء، ومنها المال والرواتب والإعدادات.<br>
-        <b>تصميم:</b> صفحة «كتيبات الدورات» فقط (رفع وتحميل)، ولا يرى أي عميل أو رقم.<br>
+        <b>تصميم:</b> صفحة «كتيبات الدورات» فقط (رفع وتحميل)، ولا يرى أي طالب أو رقم.<br>
         وعلامة «الاستشارات» تضيف قسم الاستشارات للشركات لأي دور.</div>
     <p class="muted full">بعد الإنشاء أعطِ الموظف بريده وكلمة المرور المؤقتة، ويمكنه تغييرها لاحقًا.</p>`,
   async f => {
-    // عميل منفصل حتى لا يتم تسجيل خروج المدير
+    // طالب منفصل حتى لا يتم تسجيل خروج المدير
     const tmp = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY, { auth: { persistSession: false, autoRefreshToken: false, storageKey: 'osia-tmp' } });
     const { data, error } = await tmp.auth.signUp({ email: f.email, password: f.password, options: { data: { full_name: f.full_name } } });
     if (fail(error)) return false;
@@ -3549,7 +3582,7 @@ async function viewSettings(main) {
     wa_first_contact: 'رسالة واتساب: الترحيب', wa_follow_up: 'رسالة واتساب: المتابعة', wa_payment_reminder: 'رسالة واتساب: تذكير بالدفع', wa_cohort_start: 'رسالة واتساب: موعد بدء الدفعة'
   };
   main.innerHTML = `<div class="head"><h1>الإعدادات</h1></div>
-    <p class="muted">في الرسائل يمكن استخدام: {name} اسم العميل، {program} البرنامج، {seller} البائع، {amount} المبلغ، {due} تاريخ الاستحقاق، {date} تاريخ البدء.</p>
+    <p class="muted">في الرسائل يمكن استخدام: {name} اسم الطالب، {program} البرنامج، {seller} البائع، {amount} المبلغ، {due} تاريخ الاستحقاق، {date} تاريخ البدء.</p>
     <form class="f card" id="sf">${data.filter(r => r.key !== 'handoff_user').map(r => `<label class="full">${esc(names[r.key] || r.key)}<textarea name="${esc(r.key)}" rows="${/pay|contact/.test(r.key) ? 7 : 3}">${esc(r.value)}</textarea></label>`).join('')}
     <div class="full"><button class="btn primary">حفظ الإعدادات</button></div></form>`;
   $('#sf').addEventListener('submit', async e => {
