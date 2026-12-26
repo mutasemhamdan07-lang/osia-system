@@ -3015,8 +3015,9 @@ function cohortForm(c = {}) {
     <label>من الساعة<input type="time" name="time_from" value="${esc((c.time_from || '').slice(0, 5))}"></label>
     <label>إلى الساعة<input type="time" name="time_to" value="${esc((c.time_to || '').slice(0, 5))}"></label>
     <label>عدد الجلسات (المحاضرات)<input type="number" min="1" name="sessions_count" value="${esc(c.sessions_count)}"></label>
-    <label>مجموع الساعات<input type="number" step="any" name="total_hours" value="${esc(c.total_hours)}"></label>
-    <div class="full ok-box" id="schCalc" style="margin:0">اختر تاريخ البدء والأيام والساعات وعدد الجلسات، فيُحسب تاريخ الانتهاء ومجموع الساعات تلقائيًا.</div>
+    <label>الساعات التدريبية (كما في الكتيب)<input type="number" step="any" name="total_hours" value="${esc(c.total_hours)}" placeholder="مثال: 24"></label>
+    <div class="full muted" style="margin:0">الساعة التدريبية = 45 دقيقة. يوم تدريبي مدته 3 ساعات فعلية = 4 ساعات تدريبية. اكتب الساعات التدريبية من الكتيب فيُحسب عدد الجلسات وحده، أو اكتب عدد الجلسات فتُحسب الساعات التدريبية.</div>
+    <div class="full ok-box" id="schCalc" style="margin:0">اختر تاريخ البدء والأيام ووقت الجلسة، ثم اكتب الساعات التدريبية أو عدد الجلسات.</div>
     <label>المواعيد (نص إضافي)<input name="schedule_text" placeholder="مثال: بتوقيت الأردن" value="${esc(c.schedule_text)}"></label>
     <label>المدرب<input name="trainer_name" value="${esc(c.trainer_name)}"></label>
     <label>أجر اليوم التدريبي ($)<input type="number" step="any" name="trainer_day_rate" value="${esc(c.trainer_day_rate)}"></label>
@@ -3039,21 +3040,29 @@ function cohortForm(c = {}) {
     c.id || location.hash === '#/schedule' ? route() : (location.hash = '#/cohort/' + data.id);
   });
   const val = n => $(`[name=${n}]`, form).value;
-  const recalc = () => {
+  const recalc = (keepHours) => {
     const days = [0, 1, 2, 3, 4, 5, 6].filter(d => $(`[name=day_${d}]`, form).checked);
     const x = { start_date: val('start_date'), days_of_week: days, sessions_count: Number(val('sessions_count')) || 0, time_from: val('time_from'), time_to: val('time_to') };
     const hp = sessHours(x);
     const box = $('#schCalc', form);
-    if (!x.start_date || !days.length || !x.sessions_count) { box.textContent = 'اختر تاريخ البدء والأيام وعدد الجلسات، فيُحسب تاريخ الانتهاء ومجموع الساعات تلقائيًا.'; return; }
+    if (!x.start_date || !days.length || !x.sessions_count) { box.textContent = 'اختر تاريخ البدء والأيام ووقت الجلسة، ثم اكتب الساعات التدريبية أو عدد الجلسات.'; return; }
     const ds = cohortSessions(x);
     const end = ds[ds.length - 1];
     $('[name=end_date]', form).value = end;
-    if (hp) $('[name=total_hours]', form).value = Math.round(hp * x.sessions_count * 10) / 10;
-    box.innerHTML = `${x.sessions_count} جلسة (${days.map(d => WDAYS[d]).join('، ')})${hp ? ` × ${hp} ساعة = <b>${Math.round(hp * x.sessions_count * 10) / 10} ساعة</b>` : ''}. أول جلسة ${esc(ds[0])}، وآخر جلسة <b>${esc(end)}</b>.`;
+    const real = Math.round(hp * x.sessions_count * 10) / 10, th = trainHrs(real);
+    if (hp && keepHours !== true) $('[name=total_hours]', form).value = th;
+    const want = Number(val('total_hours')) || 0;
+    box.innerHTML = `${x.sessions_count} جلسة (${days.map(d => WDAYS[d]).join('، ')})${hp ? ` × ${hp} ساعة فعلية = ${real} ساعة فعلية = <b>${th} ساعة تدريبية</b>` : ''}. أول جلسة ${esc(ds[0])}، وآخر جلسة <b>${esc(end)}</b>.${hp && want && Math.abs(want - th) > 0.05 ? `<br><span class="badge b-orange">الكتيب ${want} ساعة تدريبية، والجلسات تعطي ${th}</span>` : ''}`;
   };
-  ['start_date', 'sessions_count', 'time_from', 'time_to', ...[0, 1, 2, 3, 4, 5, 6].map(d => 'day_' + d)].forEach(n => $(`[name=${n}]`, form).addEventListener('change', recalc));
-  $('[name=sessions_count]', form).addEventListener('input', recalc);
-  if (c.id && dw.length && c.sessions_count) recalc();
+  // كتابة الساعات التدريبية من الكتيب تحسب عدد الجلسات
+  $('[name=total_hours]', form).addEventListener('input', () => {
+    const want = Number(val('total_hours')) || 0;
+    const hp = sessHours({ time_from: val('time_from'), time_to: val('time_to') });
+    if (want && hp) { $('[name=sessions_count]', form).value = Math.ceil(want * 0.75 / hp - 1e-9); recalc(true); }
+  });
+  ['start_date', 'sessions_count', 'time_from', 'time_to', ...[0, 1, 2, 3, 4, 5, 6].map(d => 'day_' + d)].forEach(n => $(`[name=${n}]`, form).addEventListener('change', () => recalc()));
+  $('[name=sessions_count]', form).addEventListener('input', () => recalc());
+  if (c.id && dw.length && c.sessions_count) recalc(true);
   progPicker(form);
   return form;
 }
@@ -3062,6 +3071,8 @@ function cohortForm(c = {}) {
    جدول الدورات الشهري: الأيام والساعات وتاريخ البدء والانتهاء
    --------------------------------------------------------------------- */
 const WDAYS = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+// الساعة التدريبية في أوسيا = 45 دقيقة: الساعات التدريبية = الساعات الفعلية ÷ 0.75
+const trainHrs = real => Math.round(real / 0.75 * 10) / 10;
 const sessHours = c => {
   if (!c.time_from || !c.time_to) return 0;
   const [h1, m1] = c.time_from.split(':').map(Number), [h2, m2] = c.time_to.split(':').map(Number);
@@ -3134,7 +3145,7 @@ async function viewSchedule(main) {
       { t: 'الأيام', f: c => (c.days_of_week || []).length ? esc(c.days_of_week.map(d => WDAYS[d]).join('، ')) : '<span class="muted">—</span>' },
       { t: 'الساعة', f: c => c.time_from ? `<span dir="ltr">${esc(c.time_from.slice(0, 5))} – ${esc((c.time_to || '').slice(0, 5))}</span>` : '<span class="muted">—</span>' },
       { t: 'الجلسات', num: true, f: c => c.sessions_count || (c._s.length > 1 ? c._s.length : '—') },
-      { t: 'مجموع الساعات', num: true, f: c => c.total_hours || (c._h && c._s.length > 1 ? Math.round(c._h * c._s.length * 10) / 10 : '—') },
+      { t: 'الساعات التدريبية', num: true, f: c => c.total_hours || (c._h && c._s.length > 1 ? trainHrs(c._h * c._s.length) : '—') },
       { t: 'البدء', f: c => esc(c.start_date || '—') },
       { t: 'الانتهاء', f: c => esc(c._end || '—') },
       { t: 'المدرب', f: c => esc(c.trainer_name || '—') },
@@ -3166,7 +3177,7 @@ async function viewSchedule(main) {
           <tr><th>تاريخ البدء</th><td>${esc(fmtD(c.start_date))}</td></tr>
           <tr><th>تاريخ الانتهاء</th><td>${esc(fmtD(c._end))}</td></tr>
           <tr><th>الجلسة القادمة</th><td>${next ? esc(fmtD(next)) : '—'}</td></tr>
-          <tr><th>عدد الجلسات / مجموع الساعات</th><td>${esc(c.sessions_count || (c._s.length > 1 ? c._s.length : '—'))} / ${esc(c.total_hours || (c._h && c._s.length > 1 ? Math.round(c._h * c._s.length * 10) / 10 : '—'))}</td></tr>
+          <tr><th>عدد الجلسات / الساعات التدريبية</th><td>${esc(c.sessions_count || (c._s.length > 1 ? c._s.length : '—'))} / ${esc(c.total_hours || (c._h && c._s.length > 1 ? trainHrs(c._h * c._s.length) : '—'))}</td></tr>
           <tr><th>المدرب</th><td>${esc(c.trainer_name || '—')}</td></tr>
           ${c.schedule_text ? `<tr><th>ملاحظة المواعيد</th><td>${esc(c.schedule_text)}</td></tr>` : ''}
         </tbody></table></div>
