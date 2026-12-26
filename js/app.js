@@ -292,6 +292,7 @@ const NAV = [
   { h: '#/consult', t: 'المؤسسات', i: '🏢', consult: true },
   { h: '#/consult/sources', t: 'مصادر الداتا', i: '📚', consult: true },
   { sec: 'الإدارة', admin: true },
+  { h: '#/admin/handed', t: 'الطلاب المحوّلون', i: '↪️', admin: true },
   { h: '#/invoices', t: 'الفواتير', i: '🧾', admin: true },
   { h: '#/admin/transfers', t: 'الحوالات الواردة', i: '🏦', admin: true },
   { h: '#/admin/funds', t: 'الصناديق', i: '💰', admin: true },
@@ -358,6 +359,7 @@ const ROUTES = [
   [/^#\/admin\/reports$/, viewReports, true],
   [/^#\/admin\/expenses$/, viewExpenses, true],
   [/^#\/admin\/ads$/, viewAdAccounts, true],
+  [/^#\/admin\/handed$/, m => viewHanded(m), true],
   [/^#\/admin\/transfers$/, viewTransfers, true],
   [/^#\/admin\/funds$/, viewFunds, true],
   [/^#\/admin\/payroll$/, viewPayroll, true],
@@ -407,6 +409,7 @@ async function boot() {
   await loadShared();
   shell();
   route();
+  handedBadge();
 }
 
 /* ---------------------------------------------------------------------
@@ -4118,6 +4121,56 @@ async function viewTasks(main) {
   $('#ttShow').onchange = e => { S.ttShow = e.target.value; route(); };
   $('#ttAdd').onclick = () => ttForm({});
   ttBind(main, list);
+}
+
+/* ---------------------------------------------------------------------
+   ↪️ الطلاب المحوّلون (للإدارة فقط): كل طالب حوّله موظف لآخر، ومن اتصل به
+   --------------------------------------------------------------------- */
+async function handedBadge() {
+  if (!isAdmin()) return;
+  const { data } = await sb.from('leads').select('id,status,handed_at,last_contact_at').not('handed_at', 'is', null).gte('handed_at', addDays(today(), -60));
+  const n = (data || []).filter(handoffPending).length;
+  const a = $('.sidebar nav a[href="#/admin/handed"]');
+  if (a) { const old = $('.nb', a); if (old) old.remove(); if (n) a.insertAdjacentHTML('beforeend', ` <span class="nb">${n}</span>`); }
+}
+async function viewHanded(main) {
+  const F = S.handF || (S.handF = { st: 'pending', to: '', days: '30' });
+  let q = sb.from('leads').select('id,full_name,phone,program_id,status,owner_id,referred_by,handed_at,last_contact_at,handoff_note,next_follow_up')
+    .not('handed_at', 'is', null).order('handed_at', { ascending: false }).limit(1000);
+  if (F.days) q = q.gte('handed_at', addDays(today(), -Number(F.days)));
+  if (F.to) q = q.eq('owner_id', F.to);
+  const { data, error } = await q;
+  if (fail(error)) return;
+  const all = data || [];
+  const pend = all.filter(handoffPending);
+  const rows = F.st === 'pending' ? pend : all;
+  const enrolled = all.filter(r => r.status === 'enrolled').length;
+  const toIds = [...new Set([...S.staff.filter(p => p.active && (p.role === 'sales' || p.id === handoffTarget())).map(p => p.id)])];
+  main.innerHTML = `<div class="head"><h1>↪️ الطلاب المحوّلون</h1></div>
+    <p class="muted">كل طالب حوّله موظف (مثل نور أو فرح من المسنجر) إلى موظف آخر. الصفحة تظهر للإدارة فقط. الطالب يبقى «لم يُتصل به» حتى يسجّل المستلم متابعة على صفحته.</p>
+    <div class="filters">
+      <select id="hSt"><option value="pending">لم يُتصل بهم بعد</option><option value="all" ${F.st === 'all' ? 'selected' : ''}>كل المحوّلين</option></select>
+      <select id="hTo"><option value="">محوّلون إلى أي موظف</option>${toIds.map(id => `<option value="${id}" ${F.to === id ? 'selected' : ''}>محوّلون إلى ${esc(staffName(id))}${id === S.me.id ? ' (أنا)' : ''}</option>`).join('')}</select>
+      <select id="hDays"><option value="7" ${F.days === '7' ? 'selected' : ''}>آخر 7 أيام</option><option value="30" ${F.days === '30' ? 'selected' : ''}>آخر 30 يومًا</option><option value="90" ${F.days === '90' ? 'selected' : ''}>آخر 90 يومًا</option><option value="" ${!F.days ? 'selected' : ''}>كل الفترات</option></select></div>
+    <div class="grid k4" style="margin-bottom:12px">
+      <div class="kpi"><div class="n">${all.length}</div><div class="l">طلاب محوّلون</div></div>
+      <div class="kpi ${pend.length ? 'red' : 'green'}"><div class="n">${pend.length}</div><div class="l">لم يُتصل بهم بعد</div></div>
+      <div class="kpi"><div class="n">${all.length - pend.length}</div><div class="l">تم التواصل معهم</div></div>
+      <div class="kpi green"><div class="n">${enrolled}</div><div class="l">سجّلوا</div></div></div>
+    ${table([
+      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}"><b>${esc(r.full_name)}</b></a>` },
+      { t: 'الهاتف', f: r => `<span dir="ltr">${esc(r.phone || '')}</span> ${r.phone ? waBtn(r.phone, '', 'واتساب') : ''}` },
+      { t: 'البرنامج', f: r => esc(r.program_id ? progName(r.program_id) : '—') },
+      { t: 'من حوّله', f: r => esc(r.referred_by ? staffName(r.referred_by) : '—') },
+      { t: 'إلى', f: r => `<b>${esc(staffName(r.owner_id))}</b>` },
+      { t: 'متى', f: r => `${esc(fdt(r.handed_at))}<br>${handoffPending(r) ? `<span class="badge ${Date.now() - new Date(r.handed_at) > 3600e3 ? 'b-bad' : 'b-orange'}">لم يُتصل منذ ${ago(r.handed_at)}</span>` : '<span class="badge b-ok">تم التواصل</span>'}` },
+      { t: 'الحالة', f: r => badge(L.status, r.status) },
+      { t: 'ملاحظة التحويل', f: r => esc(r.handoff_note || '') }
+    ], rows, r => '#/lead/' + r.id)}`;
+  $('#hSt').onchange = e => { F.st = e.target.value; route(); };
+  $('#hTo').onchange = e => { F.to = e.target.value; route(); };
+  $('#hDays').onchange = e => { F.days = e.target.value; route(); };
+  handedBadge();
 }
 
 sb.auth.onAuthStateChange((ev) => {
