@@ -312,6 +312,7 @@ const NAV = [
   { h: '#/consult/sources', t: 'مصادر الداتا', i: '📚', consult: true },
   { sec: 'الإدارة', admin: true },
   { h: '#/admin/weekly', t: 'تقرير الأسبوع', i: '🗞️', admin: true },
+  { h: '#/admin/objections', t: 'تحليل الاعتراضات', i: '🗣️', admin: true },
   { h: '#/admin/handed', t: 'الطلاب المحوّلون', i: '↪️', admin: true },
   { h: '#/admin/suppliers', t: 'الموردون', i: '🏭', admin: true },
   { h: '#/invoices', t: 'الفواتير', i: '🧾', admin: true },
@@ -382,6 +383,7 @@ const ROUTES = [
   [/^#\/admin\/ads$/, viewAdAccounts, true],
   [/^#\/admin\/handed$/, m => viewHanded(m), true],
   [/^#\/admin\/weekly$/, m => viewWeekly(m), true],
+  [/^#\/admin\/objections$/, m => viewObjections(m), true],
   [/^#\/admin\/suppliers$/, m => viewSuppliers(m), true],
   [/^#\/admin\/supplier\/([\w-]+)$/, (m, id) => viewSupplier(m, id), true],
   [/^#\/admin\/transfers$/, viewTransfers, true],
@@ -4528,6 +4530,92 @@ async function viewWeekly(main) {
   $('#wkPrev').onclick = () => { S.wkEnd = addDays(end, -7); route(); };
   $('#wkNext').onclick = () => { S.wkEnd = addDays(end, 7); route(); };
   $('#wkCopy').onclick = async () => { try { await navigator.clipboard.writeText(summary); toast('تم نسخ الملخص. الصقه في واتساب لسالي'); } catch (e) { prompt('انسخ الملخص:', summary); } };
+}
+
+/* ---------------------------------------------------------------------
+   🗣️ تحليل الاعتراضات (للإدارة): ماذا يقول الطلاب، لتعديل الإعلانات حتى تجيب عنه
+   المصادر: اعتراض الطالب في ملفه + نتيجة المحادثة في التقرير اليومي + كلمات في الملاحظات
+   --------------------------------------------------------------------- */
+const OBJ = {
+  price: { t: '💰 السعر / التكلفة', kw: ['غالي', 'غاليه', 'غالية', 'السعر', 'سعر', 'تكلفة', 'التكلفه', 'مكلف', 'خصم', 'ارخص', 'أرخص', 'المبلغ', 'ميزانية', 'مصاري', 'فلوس'],
+    ad: 'اذكر التقسيط على دفعتين، والمنح والخصومات المتاحة، وقيمة الشهادة مقارنة بسعرها. جرّب جملة: «ابدأ بدفعة أولى فقط».' },
+  time: { t: '⏰ الوقت / الموعد', kw: ['وقت', 'الوقت', 'موعد', 'الموعد', 'دوام', 'مشغول', 'مشغوله', 'ما عندي وقت', 'ساعات', 'الساعة', 'مسائي', 'صباحي'],
+    ad: 'وضّح أن الجلسات مسجّلة ويمكن مشاهدتها لاحقًا، واذكر المواعيد المسائية ومدة الجلسة الحقيقية.' },
+  trust: { t: '🏅 الثقة / الاعتماد', kw: ['اعتماد', 'معتمد', 'معتمده', 'معترف', 'الشهادة', 'شهادة', 'البورد', 'نصب', 'ثقة', 'موثوق', 'توثيق'],
+    ad: 'اعرض جهة الشهادة (البورد البريطاني، West Bridge، جامعة العقبة)، ورابط التحقق من الشهادة، وآراء خريجين بالفيديو.' },
+  payment_method: { t: '💳 طريقة الدفع', kw: ['تحويل', 'فيزا', 'بطاقة', 'ويسترن', 'باي بال', 'paypal', 'طريقة الدفع', 'كيف ادفع', 'كيف أدفع', 'من برا', 'خارج الاردن'],
+    ad: 'اذكر كل طرق الدفع (تحويل بنكي، ويسترن يونيون، PayPal) وأنها متاحة من أي دولة.' },
+  content: { t: '📚 المحتوى / المنهاج', kw: ['محتوى', 'المحتوى', 'منهاج', 'المنهاج', 'مواد', 'محاور', 'تفاصيل', 'شو بتعلم', 'المدرب', 'مين المدرب', 'عملي'],
+    ad: 'ضع محاور البرنامج في الإعلان أو رابط الكتيب، واسم المدرب وخبرته، وما سيستطيع الطالب فعله بعد البرنامج.' },
+  later: { t: '🤔 يفكر / لاحقًا', kw: ['بفكر', 'بفكّر', 'بعدين', 'لاحقا', 'لاحقًا', 'الشهر الجاي', 'مش هلأ', 'مش هلا', 'برجعلك', 'بشاور'],
+    ad: 'أضف موعد إغلاق التسجيل وعدد المقاعد، وخصم التسجيل المبكر حتى يكون هناك سبب للقرار الآن.' },
+  no_reply: { t: '📵 لا يرد', kw: ['ما رد', 'مارد', 'لم يرد', 'لا يرد', 'مغلق', 'ما بيرد'], ad: 'راجع جودة الجمهور في الإعلان: عملاء لا يردون يعني استهدافًا ضعيفًا أو نموذجًا سهلًا جدًا.' },
+  other: { t: '❓ أخرى', kw: [], ad: '' }
+};
+const objOfLead = { price: 'price', time: 'time', trust: 'trust', payment_method: 'payment_method', content: 'content', other: 'other' };
+const objOfChat = { price: 'price', time: 'time', no_reply: 'no_reply' };
+const objKw = txt => { const t = String(txt || '').toLowerCase(); return Object.entries(OBJ).filter(([k, o]) => o.kw.some(w => t.includes(w.toLowerCase()))).map(([k]) => k); };
+async function viewObjections(main) {
+  const F = S.objF || (S.objF = { days: '30', prog: '', who: '' });
+  const from = F.days ? addDays(today(), -Number(F.days)) : '2020-01-01';
+  let lq = sb.from('leads').select('id,full_name,program_id,owner_id,status,temperature,objection,objection_details,notes,created_at,updated_at').gte('updated_at', tsFrom(from)).limit(5000);
+  let cq = sb.from('chat_logs').select('id,staff_id,program_id,result,notes,log_date,contact_name').gte('log_date', from).limit(10000);
+  if (F.prog) { lq = lq.eq('program_id', F.prog); cq = cq.eq('program_id', F.prog); }
+  if (F.who) { lq = lq.eq('owner_id', F.who); cq = cq.eq('staff_id', F.who); }
+  const [{ data: leads, error }, { data: chats }] = await Promise.all([lq, cq]);
+  if (fail(error)) return;
+  const fq = (leads || []).length ? await sb.from('follow_ups').select('lead_id,notes,result').in('lead_id', leads.map(l => l.id).slice(0, 800)).gte('created_at', tsFrom(from)) : { data: [] };
+  const fuTxt = {}; (fq.data || []).forEach(f => { fuTxt[f.lead_id] = (fuTxt[f.lead_id] || '') + ' ' + (f.notes || '') + ' ' + (f.result || ''); });
+  // كل سجل (طالب أو محادثة) يُحسب مرة واحدة لكل نوع اعتراض
+  const recs = [];
+  (leads || []).forEach(l => { const k = new Set(); if (l.objection) k.add(objOfLead[l.objection] || 'other');
+    objKw([l.objection_details, l.notes, fuTxt[l.id]].join(' ')).forEach(x => k.add(x));
+    recs.push({ src: 'lead', id: l.id, name: l.full_name, prog: l.program_id, who: l.owner_id, keys: [...k], quote: l.objection_details || '', interested: ['interested', 'waiting', 'reserved', 'enrolled'].includes(l.status), enrolled: l.status === 'enrolled', lost: ['not_interested', 'lost'].includes(l.status), temp: l.temperature }); });
+  (chats || []).forEach(c => { const k = new Set(); if (objOfChat[c.result]) k.add(objOfChat[c.result]); objKw(c.notes).forEach(x => k.add(x));
+    recs.push({ src: 'chat', id: c.id, name: c.contact_name, prog: c.program_id, who: c.staff_id, keys: [...k], quote: c.notes || '', interested: ['registered', 'reserved', 'interested'].includes(c.result), enrolled: c.result === 'registered', lost: c.result === 'not_interested' }); });
+  const withObj = recs.filter(r => r.keys.length);
+  const cnt = {}, quotes = {}, byProg = {};
+  withObj.forEach(r => r.keys.forEach(k => { cnt[k] = (cnt[k] || 0) + 1; if (r.quote && (quotes[k] ||= []).length < 4 && !quotes[k].includes(r.quote)) quotes[k].push(r.quote);
+    const pk = r.prog || '-'; ((byProg[pk] ||= {})[k] = (byProg[pk][k] || 0) + 1); }));
+  const ranked = Object.entries(cnt).sort((a, b) => b[1] - a[1]);
+  const keysShown = ranked.map(x => x[0]).filter(k => k !== 'other').slice(0, 6);
+  const progRows = Object.entries(byProg).map(([pk, o]) => ({ pk, o, tot: Object.values(o).reduce((a, b) => a + b, 0) })).sort((a, b) => b.tot - a.tot).slice(0, 15);
+  const interested = recs.filter(r => r.interested).length, lost = recs.filter(r => r.lost).length;
+  const pct = n => withObj.length ? Math.round(n / withObj.length * 100) + '%' : '—';
+  const people = S.staff.filter(p => p.active && ['sales', 'operations', 'admin'].includes(p.role));
+  const report = `تحليل اعتراضات طلاب أوسيا (${F.days ? 'آخر ' + F.days + ' يومًا' : 'كل الفترات'}${F.prog ? ' — ' + progName(F.prog) : ''})\n` +
+    `حُلِّل ${recs.length} طالب/محادثة، منهم ${withObj.length} فيهم اعتراض واضح.\n\n` +
+    ranked.filter(([k]) => k !== 'other').map(([k, n], i) => `${i + 1}. ${OBJ[k].t}: ${n} (${pct(n)})\n   ماذا نقول في الإعلان: ${OBJ[k].ad}`).join('\n');
+  main.innerHTML = `<div class="head"><h1>🗣️ تحليل الاعتراضات</h1><button class="btn primary" id="objCopy">📋 نسخ التقرير</button></div>
+    <p class="muted">يجمع ما تسجّله موظفات المبيعات: الاعتراض في ملف الطالب، ونتيجة المحادثة في التقرير اليومي، وكلمات في الملاحظات (مثل «غالي» أو «ما عندي وقت»). الهدف: تعرف أكثر ما يمنع الطلاب من التسجيل، وتجيب عنه في الإعلان قبل أن يسأل الطالب.</p>
+    <div class="filters">
+      <select id="obDays"><option value="7" ${F.days === '7' ? 'selected' : ''}>آخر 7 أيام</option><option value="30" ${F.days === '30' ? 'selected' : ''}>آخر 30 يومًا</option><option value="90" ${F.days === '90' ? 'selected' : ''}>آخر 90 يومًا</option><option value="" ${!F.days ? 'selected' : ''}>كل الفترات</option></select>
+      <select id="obProg">${programOpts(F.prog, 'كل البرامج')}</select>
+      <select id="obWho"><option value="">كل الموظفين</option>${people.map(p => `<option value="${p.id}" ${F.who === p.id ? 'selected' : ''}>${esc(p.full_name)}</option>`).join('')}</select></div>
+    <div class="grid k4" style="margin-bottom:12px">
+      <div class="kpi"><div class="n">${recs.length}</div><div class="l">طلاب ومحادثات حُلِّلت</div></div>
+      <div class="kpi orange"><div class="n">${withObj.length}</div><div class="l">فيهم اعتراض واضح</div></div>
+      <div class="kpi green"><div class="n">${recs.length ? Math.round(interested / recs.length * 100) : 0}%</div><div class="l">مهتمون أو حجزوا أو سجّلوا</div></div>
+      <div class="kpi red"><div class="n">${recs.length ? Math.round(lost / recs.length * 100) : 0}%</div><div class="l">غير مهتمين / فُقدوا</div></div></div>
+    ${ranked.length ? `<h2>أكثر الاعتراضات تكرارًا، وماذا نقول في الإعلان</h2>
+    ${table([
+      { t: 'الاعتراض', f: r => `<b>${esc(OBJ[r[0]].t)}</b>` },
+      { t: 'العدد', num: true, f: r => r[1] },
+      { t: 'النسبة', num: true, f: r => `<div style="display:flex;align-items:center;gap:6px;justify-content:flex-end"><span>${pct(r[1])}</span><span style="display:inline-block;height:8px;width:${Math.round(r[1] / ranked[0][1] * 80)}px;background:#f97316;border-radius:4px"></span></div>` },
+      { t: 'ماذا قال الطلاب', f: r => (quotes[r[0]] || []).map(q => `<div class="muted">«${esc(q.slice(0, 90))}»</div>`).join('') || '—' },
+      { t: 'ماذا نقول في الإعلان', f: r => esc(OBJ[r[0]].ad || '—') }
+    ], ranked)}` : '<div class="empty">لا توجد اعتراضات مسجّلة في هذه الفترة. اطلب من الموظفات اختيار «الاعتراض» في ملف الطالب، ونتيجة المحادثة في التقرير اليومي.</div>'}
+    ${progRows.length && keysShown.length ? `<h2>الاعتراضات حسب البرنامج</h2>
+    ${table([
+      { t: 'البرنامج', f: r => esc(r.pk === '-' ? 'غير محدد' : progName(r.pk)) },
+      ...keysShown.map(k => ({ t: OBJ[k].t, num: true, f: r => { const n = r.o[k] || 0; const top = n && n === Math.max(...Object.values(r.o)); return n ? (top ? `<b style="color:#dc2626">${n}</b>` : n) : '—'; } })),
+      { t: 'المجموع', num: true, f: r => r.tot }
+    ], progRows)}
+    <p class="muted">الرقم الأحمر = أكبر اعتراض لهذا البرنامج. عدّل إعلان البرنامج ليجيب عنه أولًا.</p>` : ''}`;
+  $('#obDays').onchange = e => { F.days = e.target.value; route(); };
+  $('#obProg').onchange = e => { F.prog = e.target.value; route(); };
+  $('#obWho').onchange = e => { F.who = e.target.value; route(); };
+  $('#objCopy').onclick = async () => { try { await navigator.clipboard.writeText(report); toast('تم نسخ التقرير'); } catch (e) { prompt('انسخ التقرير:', report); } };
 }
 
 sb.auth.onAuthStateChange((ev) => {
