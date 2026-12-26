@@ -31,7 +31,23 @@ const money = n => (n === null || n === undefined || n === '') ? '—' : ('$' + 
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: CFG.TIMEZONE || 'Asia/Amman' });
 const addDays = (d, n) => { const x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };
 const fdate = d => d ? String(d).slice(0, 10) : '—';
-const fdt = d => d ? new Date(d).toLocaleString('en-GB', { timeZone: CFG.TIMEZONE || 'Asia/Amman', dateStyle: 'short', timeStyle: 'short' }) : '—';
+// الوقت بنظام 12 ساعة (ص / م)
+const t12 = t => { if (!t) return ''; let [h, m] = String(t).split(':').map(Number); const ap = h < 12 ? 'ص' : 'م'; h = h % 12 || 12; return `${h}:${String(m || 0).padStart(2, '0')} ${ap}`; };
+const ammanHM = d => new Date(d).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: CFG.TIMEZONE || 'Asia/Amman' });
+const fdt = d => d ? new Date(d).toLocaleDateString('en-GB', { timeZone: CFG.TIMEZONE || 'Asia/Amman' }) + '، ' + t12(ammanHM(d)) : '—';
+// حقل وقت بنظام 12 ساعة: ساعة + دقيقة + ص/م، والقيمة المخزنة HH:MM
+const timeSel = (name, v) => { const [H, M] = (v || '').split(':').map(Number); const has = !!v && !isNaN(H); const h12 = has ? (H % 12 || 12) : ''; const ap = has && H >= 12 ? 'pm' : 'am';
+  return `<span class="tsel" data-tsel="${name}" style="display:flex;gap:4px;direction:ltr"><input type="hidden" name="${name}" value="${has ? esc(v.slice(0, 5)) : ''}">
+    <select data-p="h"><option value="">--</option>${[...Array(12)].map((_, i) => `<option ${h12 === i + 1 ? 'selected' : ''}>${i + 1}</option>`).join('')}</select>
+    <select data-p="m">${['00', '15', '30', '45', ...(has && ![0, 15, 30, 45].includes(M) ? [String(M).padStart(2, '0')] : [])].map(x => `<option ${has && Number(x) === M ? 'selected' : ''}>${x}</option>`).join('')}</select>
+    <select data-p="a"><option value="am" ${ap === 'am' ? 'selected' : ''}>ص</option><option value="pm" ${ap === 'pm' ? 'selected' : ''}>م</option></select></span>`; };
+const bindTimeSel = root => $$('[data-tsel]', root).forEach(w => {
+  const hid = $('input', w), g = p => $(`[data-p=${p}]`, w).value;
+  $$('select', w).forEach(sel => sel.addEventListener('change', () => {
+    if (!g('h')) { hid.value = ''; } else { let h = Number(g('h')) % 12; if (g('a') === 'pm') h += 12; hid.value = String(h).padStart(2, '0') + ':' + g('m'); }
+    hid.dispatchEvent(new Event('change'));
+  }));
+});
 const isAdmin = () => S.me && S.me.role === 'admin';
 const canVerify = () => S.me && ['admin', 'operations'].includes(S.me.role);
 const isDesigner = () => S.me && S.me.role === 'designer';
@@ -1482,7 +1498,7 @@ const CHAT_RESULT = {
 };
 const CHAT_CLS = { registered: 'ok', reserved: 'reserved', interested: 'interested', price: 'waiting', time: 'waiting', info: 'contacted', no_reply: 'new', not_interested: 'bad', other: 'new' };
 const chatBadge = r => `<span class="badge b-${CHAT_CLS[r] || 'new'}">${esc(CHAT_RESULT[r] || r)}</span>`;
-const hhmm = t => t ? new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: CFG.TIMEZONE || 'Asia/Amman' }) : '';
+const hhmm = t => t ? t12(ammanHM(t)) : '';
 
 // النتائج التي تحتاج متابعة: تُنشئ/تحدّث ملف الطالب وتضع موعد متابعة يظهر في «مهامي اليوم»
 const CHAT_FOLLOW = ['interested', 'price', 'time', 'reserved', 'info', 'no_reply'];
@@ -3012,8 +3028,8 @@ function cohortForm(c = {}) {
     <label>اسم الدفعة<input name="title" placeholder="مثال: دفعة فبراير 2027" value="${esc(c.title)}"></label>
     <label>تاريخ البدء<input type="date" name="start_date" value="${esc(c.start_date)}"></label>
     <div class="full"><div style="margin-bottom:4px">أيام الدوام</div>${[6, 0, 1, 2, 3, 4, 5].map(d => `<label class="chk" style="display:inline-flex;margin-left:12px"><input type="checkbox" name="day_${d}" ${dw.includes(d) ? 'checked' : ''}> ${WDAYS[d]}</label>`).join('')}</div>
-    <label>من الساعة<input type="time" name="time_from" value="${esc((c.time_from || '').slice(0, 5))}"></label>
-    <label>إلى الساعة<input type="time" name="time_to" value="${esc((c.time_to || '').slice(0, 5))}"></label>
+    <label>من الساعة${timeSel('time_from', c.time_from || '')}</label>
+    <label>إلى الساعة${timeSel('time_to', c.time_to || '')}</label>
     <label>عدد الجلسات (المحاضرات)<input type="number" min="1" name="sessions_count" value="${esc(c.sessions_count)}"></label>
     <label>الساعات التدريبية (كما في الكتيب)<input type="number" step="any" name="total_hours" value="${esc(c.total_hours)}" placeholder="مثال: 24"></label>
     <div class="full muted" style="margin:0">الساعة التدريبية = 45 دقيقة. يوم تدريبي مدته 3 ساعات فعلية = 4 ساعات تدريبية. اكتب الساعات التدريبية من الكتيب فيُحسب عدد الجلسات وحده، أو اكتب عدد الجلسات فتُحسب الساعات التدريبية.</div>
@@ -3064,6 +3080,7 @@ function cohortForm(c = {}) {
   $('[name=sessions_count]', form).addEventListener('input', () => recalc());
   if (c.id && dw.length && c.sessions_count) recalc(true);
   progPicker(form);
+  bindTimeSel(form);
   return form;
 }
 
@@ -3123,7 +3140,7 @@ async function viewSchedule(main) {
   for (let d = m1; d <= mEnd; d = addDays(d, 1)) {
     const list = (byDay[d] || []).sort((a, b) => String(a.time_from).localeCompare(String(b.time_from)));
     cells += `<div class="cal-c ${d === today() ? 'today' : ''}"><div class="cal-d">${Number(d.slice(8))}</div>${list.map(c =>
-      `<a class="cal-e" href="#/cohort/${c.id}" style="border-right-color:${c._color}" title="${esc(progName(c.program_id))}">${c.time_from ? `<b dir="ltr">${esc(c.time_from.slice(0, 5))}</b> ` : ''}${esc(progName(c.program_id))}${c.start_date === d ? ' 🚀' : ''}${c._end === d ? ' 🏁' : ''}</a>`).join('')}</div>`;
+      `<a class="cal-e" href="#/cohort/${c.id}" style="border-right-color:${c._color}" title="${esc(progName(c.program_id))}">${c.time_from ? `<b>${esc(t12(c.time_from))}</b> ` : ''}${esc(progName(c.program_id))}${c.start_date === d ? ' 🚀' : ''}${c._end === d ? ' 🏁' : ''}</a>`).join('')}</div>`;
   }
   main.innerHTML = `<div class="head"><h1>🗓️ جدول الدورات الشهري</h1>
     <div class="actions"><button class="btn" id="mPrev">→ الشهر السابق</button><input type="month" id="mPick" value="${esc(ym)}"><button class="btn" id="mNext">الشهر التالي ←</button>
@@ -3143,7 +3160,7 @@ async function viewSchedule(main) {
       { t: 'البرنامج', f: c => `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${c._color};margin-left:6px"></span>${esc(progName(c.program_id))}${c.title ? `<br><span class="muted">${esc(c.title)}</span>` : ''}` },
       { t: 'النوع', f: c => esc(L.kind[(S.programs.find(p => p.id === c.program_id) || {}).kind] || '') },
       { t: 'الأيام', f: c => (c.days_of_week || []).length ? esc(c.days_of_week.map(d => WDAYS[d]).join('، ')) : '<span class="muted">—</span>' },
-      { t: 'الساعة', f: c => c.time_from ? `<span dir="ltr">${esc(c.time_from.slice(0, 5))} – ${esc((c.time_to || '').slice(0, 5))}</span>` : '<span class="muted">—</span>' },
+      { t: 'الساعة', f: c => c.time_from ? `${esc(t12(c.time_from))} – ${esc(t12(c.time_to))}` : '<span class="muted">—</span>' },
       { t: 'الجلسات', num: true, f: c => c.sessions_count || (c._s.length > 1 ? c._s.length : '—') },
       { t: 'الساعات التدريبية', num: true, f: c => c.total_hours || (c._h && c._s.length > 1 ? trainHrs(c._h * c._s.length) : '—') },
       { t: 'البدء', f: c => esc(c.start_date || '—') },
@@ -3173,7 +3190,7 @@ async function viewSchedule(main) {
         ${c.title ? `<div class="muted">${esc(c.title)}</div>` : ''}
         <div class="table-wrap" style="margin-top:8px"><table><tbody>
           <tr><th>الأيام</th><td>${(c.days_of_week || []).length ? esc(c.days_of_week.map(d => WDAYS[d]).join('، ')) : 'غير محدد'}</td></tr>
-          <tr><th>الساعة (بتوقيت الأردن)</th><td dir="ltr" style="text-align:right">${c.time_from ? esc(c.time_from.slice(0, 5) + ' – ' + (c.time_to || '').slice(0, 5)) : 'غير محدد'}</td></tr>
+          <tr><th>الساعة (بتوقيت الأردن)</th><td>${c.time_from ? esc(t12(c.time_from) + ' – ' + t12(c.time_to)) : 'غير محدد'}</td></tr>
           <tr><th>تاريخ البدء</th><td>${esc(fmtD(c.start_date))}</td></tr>
           <tr><th>تاريخ الانتهاء</th><td>${esc(fmtD(c._end))}</td></tr>
           <tr><th>الجلسة القادمة</th><td>${next ? esc(fmtD(next)) : '—'}</td></tr>
