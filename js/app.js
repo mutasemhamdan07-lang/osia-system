@@ -212,6 +212,9 @@ function waPhone(phone) {
   else if (d.startsWith('0')) d = (CFG.DEFAULT_COUNTRY_CODE || '962') + d.slice(1);
   return d.replace(/\D/g, '');
 }
+// قاعدة الجروب: لا يدخل الطالب جروب الواتساب قبل دفع العربون (الحد الأدنى من الإعدادات، 0 = أي دفعة)
+const groupMin = () => Math.max(Number((S.settings || {}).group_min_deposit) || 0, 0.01);
+const groupOK = b => Number((b || {}).paid || 0) >= groupMin();
 function fillTpl(key, vars) {
   let t = S.settings[key] || '';
   Object.entries(vars).forEach(([k, v]) => { t = t.split('{' + k + '}').join(v ?? ''); });
@@ -463,7 +466,15 @@ async function viewToday(main) {
   const handedIds = new Set(handed.map(r => r.id));
   let overdue = bal.data || [];
   if (who) overdue = overdue.filter(r => r.seller_id === who);
-  const leadIds = [...new Set(overdue.map(r => r.lead_id))];
+  // أقساط تستحق خلال 3 أيام (تذكير قبل الموعد)
+  let soonQ = sb.from('enrollment_balances').select('*').eq('overdue', 0).gt('balance', 0).gt('next_due_date', t).lte('next_due_date', addDays(t, 3)).not('status', 'in', '(withdrawn,refunded)').order('next_due_date').limit(300);
+  if (who) soonQ = soonQ.eq('seller_id', who);
+  const soon = (await soonQ).data || [];
+  if (soon.length) {
+    const [{ data: ins }] = await Promise.all([sb.from('installments').select('enrollment_id,due_date,amount').in('enrollment_id', soon.map(r => r.enrollment_id))]);
+    soon.forEach(r => { r._due = Math.round(((ins || []).filter(i => i.enrollment_id === r.enrollment_id && i.due_date <= r.next_due_date).reduce((a, i) => a + Number(i.amount), 0) - Number(r.paid || 0)) * 100) / 100; });
+  }
+  const leadIds = [...new Set([...overdue, ...soon].map(r => r.lead_id))];
   const lm = {};
   if (leadIds.length) {
     const { data } = await sb.from('leads').select('id,full_name,phone').in('id', leadIds);
@@ -527,6 +538,15 @@ async function viewToday(main) {
       { t: 'البائع', f: r => esc(staffName(r.owner_id)) },
       { t: '', f: r => waBtn(r.phone, fillTpl('wa_first_contact', { name: r.full_name, program: progName(r.program_id), seller: S.me.full_name })) }
     ], news, r => '#/lead/' + r.id)}
+    ${soon.length ? `<h2>⏰ أقساط تستحق خلال 3 أيام — ذكّرهم قبل الموعد (${soon.length})</h2>
+    ${table([
+      { t: 'الطالب', f: r => `<a href="#/enrollment/${r.enrollment_id}">${esc((lm[r.lead_id] || {}).full_name || '')}</a>` },
+      { t: 'البرنامج', f: r => esc(progName(r.program_id)) },
+      { t: 'المبلغ', num: true, f: r => money(r._due) },
+      { t: 'الموعد', f: r => esc(r.next_due_date) + (r.next_due_date === addDays(t, 1) ? ' <span class="badge b-orange">غدًا</span>' : '') },
+      { t: 'البائع', f: r => esc(staffName(r.seller_id)) },
+      { t: '', f: r => waBtn((lm[r.lead_id] || {}).phone, fillTpl('wa_installment_soon', { name: (lm[r.lead_id] || {}).full_name, amount: r._due, program: progName(r.program_id), due: r.next_due_date }), 'تذكير قبل الموعد') }
+    ], soon, r => '#/enrollment/' + r.enrollment_id)}` : ''}
     <h2>دفعات متأخرة (لا يدخل الطالب الجروب قبل الدفع)</h2>
     ${table([
       { t: 'الفاتورة', f: r => `<a href="#/enrollment/${r.enrollment_id}">${esc(r.invoice_no)}</a>` },
@@ -900,7 +920,7 @@ async function viewEnrollment(main, id) {
     <button class="btn green" id="pay">+ تسجيل دفعة</button>
     ${isAdmin() ? '<button class="btn danger" id="del">حذف</button>' : ''}</div></div>
     ${!paidFull && e.in_group ? '<div class="warn">تنبيه: الطالب داخل جروب الواتساب ولم يُكمل الدفع.</div>' : ''}
-    ${Number(b.paid) === 0 ? '<div class="warn">لم يدفع الطالب أي مبلغ بعد. القاعدة: لا يُضاف للجروب قبل دفع العربون أو الدفعة الأولى.</div>' : ''}
+    ${!groupOK(b) ? `<div class="warn">⛔ لا يُضاف الطالب لجروب الواتساب بعد: دفع ${money(b.paid)} والعربون المطلوب ${groupMin() > 0.01 ? money(groupMin()) : 'أي دفعة'}.</div>` : !e.in_group ? '<div class="ok-box">✅ دفع الطالب العربون، ويمكن إضافته لجروب الواتساب الآن.</div>' : ''}
     <div class="grid k4">
       <div class="kpi"><div class="n">${money(e.agreed_price)}</div><div class="l">السعر المتفق عليه (الأصلي ${money(e.list_price)})</div></div>
       <div class="kpi green"><div class="n">${money(b.paid)}</div><div class="l">المدفوع</div></div>
@@ -955,6 +975,10 @@ async function viewEnrollment(main, id) {
     ev.preventDefault();
     const f = formData(ev.target);
     if (!isAdmin()) delete f.seller_id;
+    if (f.in_group && !e.in_group && !groupOK(b)) {
+      if (!isAdmin()) { toast('لا يمكن إضافة الطالب للجروب قبل دفع العربون. سجّل دفعته أولًا.', true); return; }
+      if (!confirm('الطالب لم يدفع العربون بعد. هل تريد تسجيله داخل الجروب استثناءً؟')) return;
+    }
     f.list_price = Number(f.list_price || 0); f.agreed_price = Number(f.agreed_price || 0);
     const { error } = await sb.from('enrollments').update(f).eq('id', id);
     if (!fail(error)) { toast('تم الحفظ'); route(); }
@@ -3267,8 +3291,18 @@ async function viewCohort(main, id) {
     sb.from('enrollment_balances').select('*').eq('cohort_id', id)
   ]);
   const lids = [...new Set((ens || []).map(r => r.lead_id))];
-  const lm = {};
-  if (lids.length) { const { data } = await sb.from('leads').select('id,full_name,phone').in('id', lids); (data || []).forEach(l => { lm[l.id] = l; }); }
+  const lm = {}, gm = {};
+  if (lids.length) {
+    const [{ data }, { data: eg }] = await Promise.all([
+      sb.from('leads').select('id,full_name,phone').in('id', lids),
+      sb.from('enrollments').select('id,in_group,left_group').in('id', (ens || []).map(r => r.enrollment_id))
+    ]);
+    (data || []).forEach(l => { lm[l.id] = l; }); (eg || []).forEach(x => { gm[x.id] = x; });
+  }
+  const live = (ens || []).filter(r => !['withdrawn', 'refunded'].includes(r.status));
+  const canJoin = live.filter(r => groupOK(r) && !(gm[r.enrollment_id] || {}).in_group);
+  const badIn = live.filter(r => !groupOK(r) && (gm[r.enrollment_id] || {}).in_group);
+  const grpCell = r => { const g = gm[r.enrollment_id] || {}; return g.left_group ? '<span class="badge">غادر</span>' : g.in_group ? (groupOK(r) ? '<span class="badge b-ok">👥 داخل الجروب</span>' : '<span class="badge b-bad">داخل الجروب بدون عربون</span>') : groupOK(r) ? '<span class="badge b-orange">✅ مسموح، أضفه</span>' : '<span class="badge b-bad">⛔ لم يدفع العربون</span>'; };
   const pn = progName(c.program_id);
   const s = st || {};
   const trainerCost = (Number(c.trainer_day_rate) || 0) * (Number(c.training_days) || 0);
@@ -3283,9 +3317,12 @@ async function viewCohort(main, id) {
       ${isAdmin() ? `<div class="kpi red"><div class="n">${money(trainerCost)}</div><div class="l">تكلفة المدرب المتوقعة (${esc(c.trainer_name || '—')})</div></div>` : ''}
     </div>
     <h2>الطلاب المسجّلون</h2>
+    ${badIn.length ? `<div class="warn">⚠️ ${badIn.length} طالب داخل جروب الواتساب ولم يدفعوا العربون.</div>` : ''}
+    ${canJoin.length ? `<div class="ok-box">✅ ${canJoin.length} طالب دفعوا العربون ولم يُضافوا للجروب بعد. <button class="btn sm primary" id="cpJoin">📋 نسخ أرقامهم</button> ثم افتح الجروب وأضفهم، وعلّم «أُضيف لجروب الواتساب» في صفحة كل طالب.</div>` : ''}
     ${table([
       { t: 'الطالب', f: r => `<a href="#/enrollment/${r.enrollment_id}">${esc((lm[r.lead_id] || {}).full_name)}</a>` },
       { t: 'الحالة', f: r => badge(L.enroll, r.status) },
+      { t: 'الجروب', f: grpCell },
       { t: 'المدفوع', num: true, f: r => money(r.paid) },
       { t: 'المتبقي', num: true, f: r => money(r.balance) },
       { t: 'المتأخر', num: true, f: r => Number(r.overdue) > 0 ? `<span class="badge b-bad">${money(r.overdue)}</span>` : '—' },
@@ -3309,6 +3346,10 @@ async function viewCohort(main, id) {
     ], pool || [], r => '#/lead/' + r.id)}
     ${c.notes ? `<div class="card" style="margin-top:12px;white-space:pre-wrap">${esc(c.notes)}</div>` : ''}`;
   if ($('#edit')) $('#edit').onclick = () => cohortForm(c);
+  if ($('#cpJoin')) $('#cpJoin').onclick = async () => {
+    const txt = canJoin.map(r => `${(lm[r.lead_id] || {}).full_name || ''} ${(lm[r.lead_id] || {}).phone || ''}`.trim()).join('\n');
+    try { await navigator.clipboard.writeText(txt); toast('تم نسخ ' + canJoin.length + ' رقم'); } catch (e) { prompt('انسخ الأرقام:', txt); }
+  };
   $$('[data-in]', main).forEach(b => b.onclick = async () => {
     const { error } = await sb.from('leads').update({ cohort_id: id, status: 'waiting', updated_at: new Date().toISOString() }).eq('id', b.dataset.in);
     if (!fail(error)) route();
@@ -3617,7 +3658,7 @@ async function viewSettings(main) {
   if (fail(error)) return;
   const names = {
     academy_name: 'اسم الأكاديمية على الفاتورة', academy_name_ar: 'اسم الأكاديمية بالعربية (رأس الفاتورة)', academy_contact: 'الهاتف والبريد في رأس الفاتورة (سطر لكل معلومة)', invoice_pay_bank: 'الفاتورة: بيانات الحوالة البنكية', invoice_pay_transfer: 'الفاتورة: بيانات الحوالات المالية (ويسترن يونيون وغيرها)', invoice_payment_info: 'طرق الدفع (قديم، غير مستخدم)', invoice_footer: 'سطر أسفل الفاتورة',
-    wa_first_contact: 'رسالة واتساب: الترحيب', wa_follow_up: 'رسالة واتساب: المتابعة', wa_payment_reminder: 'رسالة واتساب: تذكير بالدفع', wa_cohort_start: 'رسالة واتساب: موعد بدء الدفعة'
+    wa_first_contact: 'رسالة واتساب: الترحيب', wa_follow_up: 'رسالة واتساب: المتابعة', wa_payment_reminder: 'رسالة واتساب: تذكير بالدفع', wa_cohort_start: 'رسالة واتساب: موعد بدء الدفعة', wa_installment_soon: 'رسالة واتساب: تذكير قبل موعد القسط', group_min_deposit: 'العربون المطلوب قبل إضافة الطالب لجروب الواتساب (بالدولار، 0 = أي دفعة)'
   };
   main.innerHTML = `<div class="head"><h1>الإعدادات</h1></div>
     <p class="muted">في الرسائل يمكن استخدام: {name} اسم الطالب، {program} البرنامج، {seller} البائع، {amount} المبلغ، {due} تاريخ الاستحقاق، {date} تاريخ البدء.</p>
