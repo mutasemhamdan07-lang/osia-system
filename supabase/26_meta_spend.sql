@@ -1,5 +1,5 @@
 -- 26) صرف الإعلانات من فيسبوك تلقائيًا → تكلفة الطالب والتسجيل لكل برنامج
--- مهمة Claude المجدولة تقرأ الصرف من ميتا وترسله عبر الدالة ingest_meta_spend
+-- مهمة Claude الأسبوعية تقرأ الصرف من ميتا وتعطي نصًا، والإدارة تلصقه في صفحة الحسابات الإعلانية
 alter table public.ad_accounts add column if not exists meta_account_id text;
 create unique index if not exists ad_accounts_meta_uq on public.ad_accounts(meta_account_id) where meta_account_id is not null;
 
@@ -19,15 +19,16 @@ drop policy if exists p_msd_admin on public.meta_spend_daily;
 create policy p_msd_admin on public.meta_spend_daily for all using (public.is_admin()) with check (public.is_admin());
 grant select, insert, update, delete on public.meta_spend_daily to authenticated;
 
--- استقبال الصرف (قراءة فقط من ميتا). محمي بحدود: آخر 40 يومًا، مبالغ معقولة، 1000 صف كحد أقصى
+-- استقبال الصرف: للإدارة فقط. حدود: آخر 100 يوم، مبالغ معقولة، 1000 صف كحد أقصى
 create or replace function public.ingest_meta_spend(p_rows jsonb) returns int
 language plpgsql security definer set search_path = public as $$
 declare r jsonb; n int := 0; d date; s numeric;
 begin
+  if not public.is_admin() then raise exception 'admins only'; end if;
   if jsonb_typeof(p_rows) <> 'array' or jsonb_array_length(p_rows) > 1000 then raise exception 'bad payload'; end if;
   for r in select * from jsonb_array_elements(p_rows) loop
     d := (r->>'day')::date; s := coalesce((r->>'spend_usd')::numeric, 0);
-    continue when d is null or d < current_date - 40 or d > current_date + 1 or s < 0 or s > 20000
+    continue when d is null or d < current_date - 100 or d > current_date + 1 or s < 0 or s > 20000
       or coalesce(r->>'meta_account_id','') !~ '^[0-9]{5,20}$';
     insert into public.meta_spend_daily (meta_account_id, account_name, day, spend_usd, impressions, clicks, meta_leads, synced_at)
     values (r->>'meta_account_id', left(r->>'account_name', 120), d, s,
@@ -44,5 +45,5 @@ begin
   return n;
 end $$;
 revoke all on function public.ingest_meta_spend(jsonb) from public;
-grant execute on function public.ingest_meta_spend(jsonb) to anon, authenticated;
+grant execute on function public.ingest_meta_spend(jsonb) to authenticated;
 select 'ok' as result;
