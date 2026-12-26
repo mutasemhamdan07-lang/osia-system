@@ -309,6 +309,7 @@ const NAV = [
   { h: '#/consult/sources', t: 'مصادر الداتا', i: '📚', consult: true },
   { sec: 'الإدارة', admin: true },
   { h: '#/admin/handed', t: 'الطلاب المحوّلون', i: '↪️', admin: true },
+  { h: '#/admin/suppliers', t: 'الموردون', i: '🏭', admin: true },
   { h: '#/invoices', t: 'الفواتير', i: '🧾', admin: true },
   { h: '#/admin/transfers', t: 'الحوالات الواردة', i: '🏦', admin: true },
   { h: '#/admin/funds', t: 'الصناديق', i: '💰', admin: true },
@@ -376,6 +377,8 @@ const ROUTES = [
   [/^#\/admin\/expenses$/, viewExpenses, true],
   [/^#\/admin\/ads$/, viewAdAccounts, true],
   [/^#\/admin\/handed$/, m => viewHanded(m), true],
+  [/^#\/admin\/suppliers$/, m => viewSuppliers(m), true],
+  [/^#\/admin\/supplier\/([\w-]+)$/, (m, id) => viewSupplier(m, id), true],
   [/^#\/admin\/transfers$/, viewTransfers, true],
   [/^#\/admin\/funds$/, viewFunds, true],
   [/^#\/admin\/payroll$/, viewPayroll, true],
@@ -4198,6 +4201,140 @@ async function viewHanded(main) {
   $('#hTo').onchange = e => { F.to = e.target.value; route(); };
   $('#hDays').onchange = e => { F.days = e.target.value; route(); };
   handedBadge();
+}
+
+/* ---------------------------------------------------------------------
+   🏭 الموردون (للإدارة فقط): مطابع وكل من تأخذ منه الأكاديمية منتجات أو خدمات
+   --------------------------------------------------------------------- */
+const SUP_CAT = { print: '🖨️ مطبعة', design: '🎨 تصميم وتصوير', ads: '📣 إعلانات وتسويق', gifts: '🎁 هدايا ودروع وشهادات', stationery: '📎 قرطاسية ومستلزمات', tech: '💻 أجهزة وبرمجيات واشتراكات', hospitality: '☕ ضيافة', shipping: '🚚 شحن وتوصيل', venue: '🏢 قاعات وأماكن', maintenance: '🔧 صيانة', other: '📦 أخرى' };
+const SUP_ST = { quote: 'عرض سعر', ordered: 'تم الطلب', received: 'تم الاستلام', paid: 'تم الدفع' };
+const stars = n => n ? '★'.repeat(n) + '<span class="muted">' + '★'.repeat(5 - n) + '</span>' : '<span class="muted">—</span>';
+function supplierForm(x = {}, after) {
+  modal(x.id ? 'تعديل المورد' : 'إضافة مورد', `
+    <label>اسم المورد / الشركة *<input name="name" required value="${esc(x.name || '')}" placeholder="مثال: مطبعة الأمل"></label>
+    <label>النوع<select name="category">${Object.entries(SUP_CAT).map(([k, v]) => `<option value="${k}" ${(x.category || 'print') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <label>الشخص المسؤول<input name="contact_name" value="${esc(x.contact_name || '')}"></label>
+    <label>الهاتف / واتساب<input name="phone" dir="ltr" value="${esc(x.phone || '')}" placeholder="0790000000"></label>
+    <label>هاتف آخر<input name="phone2" dir="ltr" value="${esc(x.phone2 || '')}"></label>
+    <label>الإيميل<input name="email" type="email" dir="ltr" value="${esc(x.email || '')}"></label>
+    <label>المدينة<input name="city" value="${esc(x.city || '')}" placeholder="عمّان"></label>
+    <label>العنوان / الموقع<input name="address" value="${esc(x.address || '')}" placeholder="الشارع أو رابط خرائط جوجل"></label>
+    <label class="full">ماذا نأخذ منه؟ (المنتجات والخدمات)<textarea name="services" placeholder="مثال: طباعة شهادات A4 على كرتون، رول أب، بروشورات">${esc(x.services || '')}</textarea></label>
+    <label class="full">الأسعار<textarea name="price_notes" placeholder="مثال: الشهادة 0.35 دينار، الرول أب 25 دينار">${esc(x.price_notes || '')}</textarea></label>
+    <label>طريقة الدفع<input name="payment_terms" value="${esc(x.payment_terms || '')}" placeholder="كاش / تحويل / آجل شهري"></label>
+    <label>التقييم<select name="rating"><option value="">بدون</option>${[5, 4, 3, 2, 1].map(n => `<option value="${n}" ${x.rating === n ? 'selected' : ''}>${'★'.repeat(n)}</option>`).join('')}</select></label>
+    <label class="full">ملاحظات<textarea name="notes">${esc(x.notes || '')}</textarea></label>
+    ${x.id ? `<label class="full"><span><input type="checkbox" name="active" ${x.active !== false ? 'checked' : ''}> نتعامل معه حاليًا</span></label>` : ''}`,
+  async f => {
+    if (f.rating) f.rating = Number(f.rating);
+    f.updated_at = new Date().toISOString();
+    const q = x.id ? sb.from('suppliers').update(f).eq('id', x.id) : sb.from('suppliers').insert(f).select('id').single();
+    const { data, error } = await q;
+    if (fail(error)) return false;
+    toast(x.id ? 'تم حفظ التعديل' : 'تمت إضافة المورد');
+    after ? after(data) : route();
+  });
+}
+async function viewSuppliers(main) {
+  const F = S.supF || (S.supF = { q: '', cat: '', act: '1' });
+  const [{ data, error }, o] = await Promise.all([
+    sb.from('suppliers').select('*').order('name'),
+    sb.from('supplier_orders').select('supplier_id,amount_jod,status,order_date')
+  ]);
+  if (error) { main.innerHTML = `<div class="warn">جدول الموردين غير موجود بعد. شغّل ملف supabase/24_suppliers.sql<br><small>${esc(error.message)}</small></div>`; return; }
+  const all = data || [], ords = o.data || [];
+  const spent = {}, unpaid = {}, last = {};
+  ords.forEach(r => { spent[r.supplier_id] = (spent[r.supplier_id] || 0) + (r.status === 'paid' ? Number(r.amount_jod || 0) : 0);
+    if (r.status === 'received' || r.status === 'ordered') unpaid[r.supplier_id] = (unpaid[r.supplier_id] || 0) + Number(r.amount_jod || 0);
+    if (!last[r.supplier_id] || r.order_date > last[r.supplier_id]) last[r.supplier_id] = r.order_date; });
+  const qq = F.q.trim().toLowerCase();
+  const rows = all.filter(x => (!F.cat || x.category === F.cat) && (F.act !== '1' || x.active) &&
+    (!qq || [x.name, x.contact_name, x.phone, x.services, x.city, x.notes].some(v => String(v || '').toLowerCase().includes(qq))));
+  const totUnpaid = Object.values(unpaid).reduce((a, b) => a + b, 0);
+  main.innerHTML = `<div class="head"><h1>🏭 الموردون</h1><button class="btn primary" id="addSup">+ إضافة مورد</button></div>
+    <p class="muted">مطابع وكل من تأخذ منه الأكاديمية منتجات أو خدمات. الصفحة تظهر للإدارة فقط.</p>
+    <div class="filters"><input id="supQ" placeholder="🔍 ابحث بالاسم أو الهاتف أو الخدمة (مثل: شهادات، رول أب)" value="${esc(F.q)}" style="flex:1;min-width:220px">
+      <select id="supCat"><option value="">كل الأنواع</option>${Object.entries(SUP_CAT).map(([k, v]) => `<option value="${k}" ${F.cat === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+      <select id="supAct"><option value="1">نتعامل معهم حاليًا</option><option value="" ${F.act !== '1' ? 'selected' : ''}>الكل (مع المتوقفين)</option></select></div>
+    <div class="grid k4" style="margin-bottom:12px">
+      <div class="kpi"><div class="n">${all.filter(x => x.active).length}</div><div class="l">موردون حاليون</div></div>
+      <div class="kpi"><div class="n">${new Set(all.filter(x => x.active).map(x => x.category)).size}</div><div class="l">أنواع خدمات</div></div>
+      <div class="kpi ${totUnpaid ? 'red' : ''}"><div class="n">${jodN(totUnpaid)}</div><div class="l">طلبات لم تُدفع بعد</div></div>
+      <div class="kpi"><div class="n">${ords.length}</div><div class="l">طلبات مسجّلة</div></div></div>
+    ${rows.length ? table([
+      { t: 'المورد', f: x => `<a href="#/admin/supplier/${x.id}"><b>${esc(x.name)}</b></a>${x.active ? '' : ' <span class="badge">متوقف</span>'}<br><span class="muted">${esc(SUP_CAT[x.category] || x.category)}</span>` },
+      { t: 'المسؤول والهاتف', f: x => `${esc(x.contact_name || '')}<br><span dir="ltr">${esc(x.phone || '')}</span> ${x.phone ? waBtn(x.phone, '', 'واتساب') : ''}` },
+      { t: 'ماذا نأخذ منه', f: x => esc((x.services || '').slice(0, 120)) },
+      { t: 'التقييم', f: x => stars(x.rating) },
+      { t: 'آخر طلب', f: x => esc(last[x.id] || '—') },
+      { t: 'غير مدفوع', num: true, f: x => unpaid[x.id] ? `<b style="color:#dc2626">${jodN(unpaid[x.id])}</b>` : '—' }
+    ], rows, x => '#/admin/supplier/' + x.id) : `<div class="empty">${all.length ? 'لا نتائج لهذا البحث' : 'لا يوجد موردون بعد. اضغط «+ إضافة مورد».'}</div>`}`;
+  $('#addSup').onclick = () => supplierForm({}, d => { location.hash = d && d.id ? '#/admin/supplier/' + d.id : '#/admin/suppliers'; });
+  let tm; $('#supQ').oninput = e => { F.q = e.target.value; clearTimeout(tm); tm = setTimeout(() => { route(); setTimeout(() => { const i = $('#supQ'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 50); }, 350); };
+  $('#supCat').onchange = e => { F.cat = e.target.value; route(); };
+  $('#supAct').onchange = e => { F.act = e.target.value; route(); };
+}
+function supOrderForm(sup, r = {}) {
+  modal(r.id ? 'تعديل الطلب' : 'تسجيل طلب / تعامل', `
+    <label>التاريخ<input type="date" name="order_date" value="${esc(r.order_date || today())}"></label>
+    <label>الحالة<select name="status">${Object.entries(SUP_ST).map(([k, v]) => `<option value="${k}" ${(r.status || 'ordered') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <label class="full">ماذا طلبنا؟ *<input name="description" required value="${esc(r.description || '')}" placeholder="مثال: 200 شهادة لدبلوم التوحد"></label>
+    <label>المبلغ (دينار)<input type="number" step="any" name="amount_jod" value="${esc(r.amount_jod ?? '')}"></label>
+    <label class="full">ملاحظات<textarea name="notes">${esc(r.notes || '')}</textarea></label>`,
+  async f => {
+    f.amount_jod = f.amount_jod != null ? Number(f.amount_jod) : null;
+    const { error } = r.id ? await sb.from('supplier_orders').update(f).eq('id', r.id) : await sb.from('supplier_orders').insert({ ...f, supplier_id: sup.id });
+    if (fail(error)) return false;
+    toast('تم الحفظ'); route();
+  });
+}
+async function viewSupplier(main, id) {
+  const [{ data: x, error }, { data: ords }] = await Promise.all([
+    sb.from('suppliers').select('*').eq('id', id).single(),
+    sb.from('supplier_orders').select('*').eq('supplier_id', id).order('order_date', { ascending: false })
+  ]);
+  if (fail(error) || !x) { main.innerHTML = '<div class="empty">المورد غير موجود</div>'; return; }
+  const list = ords || [];
+  const sum = st => list.filter(r => st.includes(r.status)).reduce((a, r) => a + Number(r.amount_jod || 0), 0);
+  const mapLink = /^https?:\/\//.test(x.address || '') ? `<a href="${esc(x.address)}" target="_blank" rel="noopener">فتح الموقع على الخريطة</a>` : esc(x.address || '—');
+  main.innerHTML = `<div class="head"><h1>🏭 ${esc(x.name)}</h1><div><a class="btn" href="#/admin/suppliers">→ كل الموردين</a> <button class="btn" id="edSup">تعديل</button> <button class="btn danger" id="delSup">حذف</button></div></div>
+    <div class="grid c2">
+      <div class="card"><dl class="dl">
+        <dt>النوع</dt><dd>${esc(SUP_CAT[x.category] || x.category)}${x.active ? '' : ' <span class="badge">متوقف</span>'}</dd>
+        <dt>المسؤول</dt><dd>${esc(x.contact_name || '—')}</dd>
+        <dt>الهاتف</dt><dd><span dir="ltr">${esc(x.phone || '—')}</span> ${x.phone ? waBtn(x.phone, '', 'واتساب') + ` <a class="btn sm" href="tel:${esc(x.phone)}">اتصال</a>` : ''}${x.phone2 ? `<br><span dir="ltr">${esc(x.phone2)}</span>` : ''}</dd>
+        <dt>الإيميل</dt><dd dir="ltr" style="text-align:right">${x.email ? `<a href="mailto:${esc(x.email)}">${esc(x.email)}</a>` : '—'}</dd>
+        <dt>المدينة / العنوان</dt><dd>${esc(x.city || '')} ${mapLink}</dd>
+        <dt>طريقة الدفع</dt><dd>${esc(x.payment_terms || '—')}</dd>
+        <dt>التقييم</dt><dd>${stars(x.rating)}</dd></dl></div>
+      <div class="card"><h3>ماذا نأخذ منه</h3><p style="white-space:pre-wrap">${esc(x.services || '—')}</p>
+        <h3>الأسعار</h3><p style="white-space:pre-wrap">${esc(x.price_notes || '—')}</p>
+        ${x.notes ? `<h3>ملاحظات</h3><p style="white-space:pre-wrap">${esc(x.notes)}</p>` : ''}</div></div>
+    <div class="head" style="margin-top:16px"><h2>سجل الطلبات والتعامل</h2><button class="btn primary" id="addOrd">+ تسجيل طلب</button></div>
+    <div class="grid k4" style="margin-bottom:10px">
+      <div class="kpi green"><div class="n">${jodN(sum(['paid']))}</div><div class="l">مدفوع</div></div>
+      <div class="kpi ${sum(['ordered', 'received']) ? 'red' : ''}"><div class="n">${jodN(sum(['ordered', 'received']))}</div><div class="l">لم يُدفع بعد</div></div>
+      <div class="kpi"><div class="n">${list.length}</div><div class="l">عدد الطلبات</div></div></div>
+    ${list.length ? table([
+      { t: 'التاريخ', f: r => esc(r.order_date) },
+      { t: 'الطلب', f: r => esc(r.description) + (r.notes ? `<br><span class="muted">${esc(r.notes)}</span>` : '') },
+      { t: 'المبلغ', num: true, f: r => r.amount_jod != null ? jodN(r.amount_jod) : '—' },
+      { t: 'الحالة', f: r => `<span class="badge ${r.status === 'paid' ? 'b-ok' : r.status === 'quote' ? '' : 'b-orange'}">${SUP_ST[r.status]}</span>` },
+      { t: '', f: r => `<button class="btn sm" data-oed="${r.id}">تعديل</button> <button class="btn sm danger" data-odel="${r.id}">حذف</button>` }
+    ], list) : '<div class="empty">لا توجد طلبات مسجّلة بعد</div>'}`;
+  $('#edSup').onclick = () => supplierForm(x);
+  $('#delSup').onclick = async () => {
+    if (!confirm('حذف المورد «' + x.name + '» وكل سجل طلباته نهائيًا؟ (إذا توقفتم عن التعامل معه، الأفضل «تعديل» وإلغاء «نتعامل معه حاليًا»)')) return;
+    const { error: e } = await sb.from('suppliers').delete().eq('id', x.id);
+    if (fail(e)) return; toast('تم حذف المورد'); location.hash = '#/admin/suppliers';
+  };
+  $('#addOrd').onclick = () => supOrderForm(x);
+  $$('[data-oed]', main).forEach(b => b.onclick = () => supOrderForm(x, list.find(r => r.id === b.dataset.oed)));
+  $$('[data-odel]', main).forEach(b => b.onclick = async () => {
+    if (!confirm('حذف هذا الطلب؟')) return;
+    const { error: e } = await sb.from('supplier_orders').delete().eq('id', b.dataset.odel);
+    if (fail(e)) return; toast('تم الحذف'); route();
+  });
 }
 
 sb.auth.onAuthStateChange((ev) => {
