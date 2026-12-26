@@ -2475,16 +2475,18 @@ async function viewTransfers(main) {
   ]);
   if (e1 || e2) { main.innerHTML = `<div class="warn">نظام الحوالات غير مفعّل بعد في قاعدة البيانات (ملف supabase/07_accounting_transfers.sql).<br><small>${esc((e1 || e2).message)}</small></div>`; return; }
   if (trs.length) {
-    const { data: ext } = await sb.from('transfers').select('id,receipt_path,collected_at,collected_by,collect_move_id').in('id', trs.map(t => t.id));
+    let { data: ext, error: exErr } = await sb.from('transfers').select('id,receipt_path,collected_at,collected_by,collect_move_id,issue_note,issue_at').in('id', trs.map(t => t.id));
+    if (exErr) ({ data: ext } = await sb.from('transfers').select('id,receipt_path,collected_at,collected_by,collect_move_id').in('id', trs.map(t => t.id)));
     const em = {}; (ext || []).forEach(x => { em[x.id] = x; });
     trs.forEach(t => Object.assign(t, em[t.id] || {}));
   }
   const { data: pendAll } = await sb.from('transfers').select('id,amount_usd,fee_usd').is('collected_at', null);
+  const { data: issAll } = await sb.from('transfers').select('id,ref_no,issue_note').not('issue_note', 'is', null);
   const accName = id => (accs.find(a => a.id === id) || {}).name || '—';
   const qn = F.q.trim().toLowerCase();
   const rows = trs.filter(t => (!F.acc || t.account_id === F.acc) && (!F.st || trState(t) === F.st) &&
     (!qn || [t.ref_no, t.receiver_name, t.sender_name, t.reference, t.notes].join(' ').toLowerCase().includes(qn)) &&
-    (F.col !== 'pending' || !t.collected_at) && (F.col !== 'done' || t.collected_at));
+    (F.col !== 'pending' || !t.collected_at) && (F.col !== 'done' || t.collected_at) && (F.col !== 'issue' || t.issue_note));
   const sum = (a, k) => a.reduce((s, x) => s + Number(x[k] || 0), 0);
   const unm = trs.filter(t => ['unmatched', 'partial'].includes(trState(t)));
   main.innerHTML = `<div class="head"><h1>الحوالات الواردة</h1><div class="actions"><button class="btn primary" id="addTr">+ حوالة واردة</button><button class="btn" id="csvTr">تصدير Excel</button></div></div>
@@ -2494,7 +2496,7 @@ async function viewTransfers(main) {
       <button class="btn sm" id="tMonth">هذا الشهر</button><button class="btn sm" id="tLast">الشهر الماضي</button>
       ${F.tab === 'tr' ? `<select id="tAcc"><option value="">كل الحسابات</option>${accs.map(a => `<option value="${a.id}" ${a.id === F.acc ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
       <select id="tSt"><option value="">كل الحالات</option>${Object.entries(TR_STATE).map(([k, v]) => `<option value="${k}" ${k === F.st ? 'selected' : ''}>${v[1]}</option>`).join('')}</select>
-      <select id="tCol"><option value="">سُحبت وبانتظار السحب</option><option value="pending" ${F.col === 'pending' ? 'selected' : ''}>⏳ بانتظار السحب فقط</option><option value="done" ${F.col === 'done' ? 'selected' : ''}>✅ سُحبت فقط</option></select>
+      <select id="tCol"><option value="">سُحبت وبانتظار السحب</option><option value="pending" ${F.col === 'pending' ? 'selected' : ''}>⏳ بانتظار السحب فقط</option><option value="done" ${F.col === 'done' ? 'selected' : ''}>✅ سُحبت فقط</option><option value="issue" ${F.col === 'issue' ? 'selected' : ''}>⚠️ فيها مشكلة فقط</option></select>
       <input id="tQ" type="search" placeholder="🔍 رقم الحوالة أو المحوِّل أو المرجع" value="${esc(F.q)}">` : ''}
     </div>
     <div class="grid k4" style="margin-bottom:12px">
@@ -2504,7 +2506,9 @@ async function viewTransfers(main) {
       <div class="kpi ${(pendAll || []).length ? 'orange' : 'green'}" id="kPend" style="cursor:pointer"><div class="n">${(pendAll || []).length}</div><div class="l">⏳ بانتظار السحب من الصرّاف (${jodN((pendAll || []).reduce((s, x) => s + jod(Number(x.amount_usd) - Number(x.fee_usd)), 0))}) — كل الفترات</div></div>
       <div class="kpi ${unm.length ? 'orange' : ''}"><div class="n">${unm.length}</div><div class="l">حوالات لم تُربط بطالب (${jodTxt(unm.reduce((s, t) => s + Number(t.amount_usd) - Number(t.matched_usd), 0))})</div></div>
     </div>
+    ${(issAll || []).length ? `<div class="warn" id="issBox" style="cursor:pointer"><b>⚠️ حوالات فيها مشكلة (${issAll.length}):</b> ${issAll.map(x => `<div>• <b>${esc(x.ref_no)}</b>: ${esc(x.issue_note)}</div>`).join('')}</div>` : ''}
     <div id="tBody"></div>`;
+  if ($('#issBox')) $('#issBox').onclick = () => { F.col = 'issue'; F.from = '2020-01-01'; route(); };
   const body = $('#tBody');
   if (F.tab === 'tr') {
     S.rcvNames = [...new Set([...(S.rcvNames || []), ...trs.map(t => t.receiver_name).filter(Boolean)])];
@@ -2516,7 +2520,9 @@ async function viewTransfers(main) {
     ], perAcc) : '') + (rcvs.length ? `<h2>حسب المستلم (الحوالة باسم مين)</h2>` + table([
       { t: 'المستلم', f: x => `<b>${esc(x.n)}</b>` }, { t: 'عدد الحوالات', num: true, f: x => x.c }, { t: 'الصافي', num: true, f: x => jodTxt(x.net) }
     ], rcvs) : '') + `<h2>الحوالات (${rows.length})</h2>` + table([
-      { t: 'الرقم', f: t => `<b>${esc(t.ref_no)}</b><br><span class="muted">${esc(t.received_at)}</span>` },
+      { t: 'الرقم', f: t => `<b>${esc(t.ref_no)}</b><br><span class="muted">${esc(t.received_at)}</span>` +
+          (t.issue_note ? `<div style="margin-top:4px;background:#fee2e2;color:#991b1b;border-radius:6px;padding:4px 6px;font-weight:700;max-width:260px">⚠️ ${esc(t.issue_note)}</div>` : '') +
+          (t.notes ? `<div class="muted" style="margin-top:4px;max-width:260px;white-space:pre-wrap">📝 ${esc(t.notes)}</div>` : '') },
       { t: 'الحساب', f: t => esc(accName(t.account_id)) + `<br><span class="muted">${esc(L.method[t.method] || t.method)}</span>` },
       { t: 'باسم', f: t => `<b>${esc(t.receiver_name || '—')}</b>` },
       { t: 'المحوِّل', f: t => esc(t.sender_name || '—') + (t.reference ? `<br><span class="muted" dir="ltr">${esc(t.reference)}</span>` : '') },
@@ -2525,7 +2531,7 @@ async function viewTransfers(main) {
       { t: 'الوصل والسحب', f: t => (t.receipt_path ? `<button class="btn sm" data-rv="${t.id}">📷 الوصل</button>` : `<button class="btn sm" data-ru="${t.id}">➕ صورة الوصل</button>`) + '<br>' +
           (t.collected_at ? `<span class="badge b-ok">✅ سُحبت ${esc(fdt(t.collected_at))}</span> <button class="btn sm" data-uc="${t.id}" title="تراجع">↩︎</button>` : `<button class="btn sm green" data-cl="${t.id}">✅ تم السحب</button>`) },
       { t: 'الحالة', f: t => { const s = TR_STATE[trState(t)]; return `<span class="badge ${s[0]}">${s[1]}</span>` + (t.payments_count ? `<br><span class="muted">${t.payments_count} دفعة — ${jodTxt(t.matched_usd)}</span>` : ''); } },
-      { t: '', f: t => `<button class="btn sm primary" data-al="${t.id}">التوزيع</button> ${t.kind !== 'other' ? `<button class="btn sm green" data-m="${t.id}">ربط بطالب</button> ` : ''}<button class="btn sm" data-e="${t.id}">تعديل</button> <button class="btn sm danger" data-d="${t.id}">حذف</button>` }
+      { t: '', f: t => `<button class="btn sm primary" data-al="${t.id}">التوزيع</button> ${t.kind !== 'other' ? `<button class="btn sm green" data-m="${t.id}">ربط بطالب</button> ` : ''}<button class="btn sm ${t.issue_note ? 'danger' : ''}" data-iss="${t.id}">${t.issue_note ? '⚠️ المشكلة' : '⚠️ مشكلة'}</button> <button class="btn sm" data-e="${t.id}">تعديل</button> <button class="btn sm danger" data-d="${t.id}">حذف</button>` }
     ], rows);
   } else {
     const B = accountBalances(accs, allTr, moves, accEx);
@@ -2586,7 +2592,18 @@ async function viewTransfers(main) {
   const trOf = id => trs.find(t => t.id === id);
   $$('[data-rv]', main).forEach(b => b.onclick = () => trReceiptShow(trOf(b.dataset.rv)));
   $$('[data-ru]', main).forEach(b => b.onclick = () => trReceiptPick(trOf(b.dataset.ru)));
-  $$('[data-cl]', main).forEach(b => b.onclick = () => trCollect(trOf(b.dataset.cl), accs));
+  $$('[data-cl]', main).forEach(b => b.onclick = () => { const t = trOf(b.dataset.cl); if (t.issue_note && !confirm('تنبيه: هذه الحوالة فيها مشكلة مسجّلة:\n' + t.issue_note + '\n\nهل تم حلها وسحبتها فعلًا؟')) return; trCollect(t, accs); });
+  $$('[data-iss]', main).forEach(b => b.onclick = () => { const t = trOf(b.dataset.iss);
+    modal('مشكلة في الحوالة ' + (t.ref_no || ''), `
+      <p class="full muted">اكتب المشكلة (مثل: «تحتاج تفعيلًا من فلسطين قبل السحب»). تظهر باللون الأحمر في قائمة الحوالات وفي أعلى الصفحة حتى تُحل.</p>
+      <label class="full">المشكلة<textarea name="issue_note" rows="3">${esc(t.issue_note || '')}</textarea></label>
+      ${t.issue_note ? '<label class="full"><span><input type="checkbox" name="solved"> ✅ تم حل المشكلة (يُحذف التنبيه)</span></label>' : ''}`,
+    async f => {
+      const note = f.solved ? null : (f.issue_note || null);
+      const { error } = await sb.from('transfers').update({ issue_note: note, issue_at: note ? new Date().toISOString() : null }).eq('id', t.id);
+      if (fail(error)) return false;
+      toast(note ? 'تم حفظ المشكلة' : 'تم إغلاق المشكلة'); route();
+    }); });
   $$('[data-uc]', main).forEach(b => b.onclick = () => trUncollect(trOf(b.dataset.uc)));
   let tm; if ($('#tQ')) $('#tQ').oninput = e => { clearTimeout(tm); tm = setTimeout(() => { F.q = e.target.value; route(); }, 400); };
   let invs = null; const getInvs = async () => (invs ||= await loadInvoicesForMatch());
