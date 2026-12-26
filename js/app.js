@@ -308,6 +308,7 @@ const NAV = [
   { h: '#/consult', t: 'المؤسسات', i: '🏢', consult: true },
   { h: '#/consult/sources', t: 'مصادر الداتا', i: '📚', consult: true },
   { sec: 'الإدارة', admin: true },
+  { h: '#/admin/weekly', t: 'تقرير الأسبوع', i: '🗞️', admin: true },
   { h: '#/admin/handed', t: 'الطلاب المحوّلون', i: '↪️', admin: true },
   { h: '#/admin/suppliers', t: 'الموردون', i: '🏭', admin: true },
   { h: '#/invoices', t: 'الفواتير', i: '🧾', admin: true },
@@ -358,7 +359,7 @@ function shell() {
    الموجّه (Router)
    --------------------------------------------------------------------- */
 const ROUTES = [
-  [/^#\/today$/, async m => { await viewToday(m); await myTasksBanner(m); }],
+  [/^#\/today$/, async m => { await viewToday(m); await myTasksBanner(m); weeklyNudge(m); }],
   [/^#\/tasks$/, m => viewTasks(m)],
   [/^#\/leads(?:\?.*)?$/, viewLeads],
   [/^#\/lead\/([\w-]+)$/, viewLead],
@@ -377,6 +378,7 @@ const ROUTES = [
   [/^#\/admin\/expenses$/, viewExpenses, true],
   [/^#\/admin\/ads$/, viewAdAccounts, true],
   [/^#\/admin\/handed$/, m => viewHanded(m), true],
+  [/^#\/admin\/weekly$/, m => viewWeekly(m), true],
   [/^#\/admin\/suppliers$/, m => viewSuppliers(m), true],
   [/^#\/admin\/supplier\/([\w-]+)$/, (m, id) => viewSupplier(m, id), true],
   [/^#\/admin\/transfers$/, viewTransfers, true],
@@ -4335,6 +4337,124 @@ async function viewSupplier(main, id) {
     const { error: e } = await sb.from('supplier_orders').delete().eq('id', b.dataset.odel);
     if (fail(e)) return; toast('تم الحذف'); route();
   });
+}
+
+/* ---------------------------------------------------------------------
+   🗞️ تقرير الأسبوع (للإدارة): كل أرقام الأسبوع في صفحة واحدة مع المقارنة بالأسبوع السابق
+   --------------------------------------------------------------------- */
+function weeklyNudge(main) {
+  if (!isAdmin()) return;
+  const wd = new Date().toLocaleDateString('en-US', { weekday: 'short', timeZone: CFG.TIMEZONE || 'Asia/Amman' });
+  if (!['Sun', 'Mon'].includes(wd) || sessionStorage.getItem('wkNudge') === today()) return;
+  const d = document.createElement('div');
+  d.className = 'ok-box';
+  d.innerHTML = `🗞️ <b>تقرير الأسبوع الماضي جاهز</b> — المبيعات والتحصيل وسرعة الرد والأقساط المتأخرة. <a class="btn sm primary" href="#/admin/weekly">افتح التقرير</a> <button class="btn sm" id="wkX">إخفاء</button>`;
+  main.prepend(d);
+  $('#wkX', d).onclick = () => { sessionStorage.setItem('wkNudge', today()); d.remove(); };
+}
+const wkRange = end => ({ from: addDays(end, -6), to: end });
+const tsFrom = d => d + 'T00:00:00+03:00', tsTo = d => d + 'T23:59:59+03:00';
+async function weekData(from, to) {
+  const [ld, en, py, fuAll, ch] = await Promise.all([
+    sb.from('leads').select('id,owner_id,source,program_id,status,objection,created_at,handed_at,last_contact_at').gte('created_at', tsFrom(from)).lte('created_at', tsTo(to)).limit(5000),
+    sb.from('enrollments').select('id,seller_id,program_id,agreed_price,invoice_no,created_at,status').gte('created_at', tsFrom(from)).lte('created_at', tsTo(to)).limit(5000),
+    sb.from('payments').select('id,amount,verified,paid_at,enrollment_id').gte('paid_at', from).lte('paid_at', to).limit(5000),
+    sb.from('follow_ups').select('lead_id,created_at').gte('created_at', tsFrom(from)).lte('created_at', tsTo(addDays(to, 7))).limit(20000),
+    sb.from('chat_logs').select('staff_id,result').gte('log_date', from).lte('log_date', to).limit(20000)
+  ]);
+  const leads = ld.data || [], ens = (en.data || []).filter(e => !String(e.invoice_no || '').startsWith('OLD-')), pays = py.data || [];
+  const first = {}; (fuAll.data || []).forEach(f => { if (!first[f.lead_id] || f.created_at < first[f.lead_id]) first[f.lead_id] = f.created_at; });
+  const resp = leads.map(l => { const t = first[l.id] || l.last_contact_at; return t && t >= l.created_at ? (new Date(t) - new Date(l.created_at)) / 60000 : null; });
+  const answered = resp.filter(x => x != null);
+  answered.sort((a, b) => a - b);
+  return {
+    leads, ens, pays, chats: ch.data || [],
+    nLeads: leads.length, nEns: ens.length,
+    sales: ens.reduce((a, e) => a + Number(e.agreed_price || 0), 0),
+    collected: pays.reduce((a, p) => a + Number(p.amount || 0), 0),
+    unverified: pays.filter(p => !p.verified).length,
+    noContact: leads.filter((l, i) => resp[i] == null && !['enrolled', 'not_interested', 'lost'].includes(l.status)).length,
+    within1h: answered.filter(x => x <= 60).length,
+    medianResp: answered.length ? answered[Math.floor(answered.length / 2)] : null,
+    conv: leads.length ? Math.round(leads.filter(l => l.status === 'enrolled').length / leads.length * 1000) / 10 : 0
+  };
+}
+async function viewWeekly(main) {
+  const end = S.wkEnd || addDays(today(), -((new Date(today() + 'T12:00:00').getDay() + 1) % 7)); // آخر سبت
+  const cur = wkRange(end), prev = wkRange(addDays(end, -7));
+  main.innerHTML = '<div class="empty">جارٍ تجهيز التقرير…</div>';
+  const [W, P, bal, tasks] = await Promise.all([
+    weekData(cur.from, cur.to), weekData(prev.from, prev.to),
+    sb.from('enrollment_balances').select('enrollment_id,lead_id,seller_id,overdue,next_due_date,status').gt('overdue', 0).not('status', 'in', '(withdrawn,refunded)').limit(2000),
+    sb.from('team_tasks').select('assigned_to,due_date,status').eq('status', 'open').limit(2000)
+  ]);
+  const overdue = bal.data || [], overSum = overdue.reduce((a, r) => a + Number(r.overdue || 0), 0);
+  const lateTasks = (tasks.data || []).filter(t => t.due_date && t.due_date < today());
+  const fmtMin = m => m == null ? '—' : m < 60 ? Math.round(m) + ' دقيقة' : m < 1440 ? Math.round(m / 6) / 10 + ' ساعة' : Math.round(m / 144) / 10 + ' يوم';
+  const delta = (a, b, better = 'up', fmt = x => x) => { if (a == null || b == null) return ''; if (a === b) return '<span class="muted">= كالأسبوع السابق</span>'; const up = a > b; const good = better === 'up' ? up : !up; return `<span style="color:${good ? '#16a34a' : '#dc2626'}">${up ? '▲' : '▼'} الأسبوع السابق ${fmt(b)}</span>`; };
+  const kpi = (n, l, d, cls = '') => `<div class="kpi ${cls}"><div class="n">${n}</div><div class="l">${l}</div><div style="font-size:12px;margin-top:4px">${d}</div></div>`;
+  // حسب البائع
+  const people = S.staff.filter(p => p.active && ['sales', 'operations', 'admin'].includes(p.role));
+  const bySeller = people.map(p => ({ p, leads: W.leads.filter(l => l.owner_id === p.id).length, ens: W.ens.filter(e => e.seller_id === p.id).length,
+    sales: W.ens.filter(e => e.seller_id === p.id).reduce((a, e) => a + Number(e.agreed_price || 0), 0),
+    chats: W.chats.filter(c => c.staff_id === p.id).length, over: overdue.filter(r => r.seller_id === p.id).length,
+    late: lateTasks.filter(t => t.assigned_to === p.id).length })).filter(x => x.leads || x.ens || x.chats || x.over || x.late);
+  // حسب البرنامج
+  const progs = {}; W.leads.forEach(l => { const k = l.program_id || '-'; (progs[k] ||= { leads: 0, ens: 0, sales: 0 }).leads++; });
+  W.ens.forEach(e => { const k = e.program_id || '-'; (progs[k] ||= { leads: 0, ens: 0, sales: 0 }); progs[k].ens++; progs[k].sales += Number(e.agreed_price || 0); });
+  const progRows = Object.entries(progs).map(([k, v]) => ({ k, ...v })).sort((a, b) => b.sales - a.sales || b.leads - a.leads).slice(0, 15);
+  // المصادر والاعتراضات
+  const src = {}; W.leads.forEach(l => src[l.source] = (src[l.source] || 0) + 1);
+  const obj = {}; W.leads.filter(l => l.objection).forEach(l => obj[l.objection] = (obj[l.objection] || 0) + 1);
+  // ملاحظات تلقائية
+  const notes = [];
+  if (W.noContact) notes.push(`🔴 ${W.noContact} من الطلاب الجدد لم يُسجَّل معهم أي تواصل حتى الآن.`);
+  if (W.medianResp != null && W.medianResp > 60) notes.push(`⏱️ متوسط أول رد ${fmtMin(W.medianResp)}. الهدف أقل من ساعة، لأن الطالب يبرد بسرعة.`);
+  if (P.nLeads && W.nLeads < P.nLeads * 0.7) notes.push(`📉 الطلاب الجدد أقل من الأسبوع السابق بوضوح (${W.nLeads} مقابل ${P.nLeads}). راجع الإعلانات والحسابات الموقوفة.`);
+  if (W.nLeads >= 10 && W.conv < 5) notes.push(`🎯 نسبة التحويل ${W.conv}% منخفضة: الطلاب يأتون لكن لا يسجّلون. راجع أسباب الرفض أدناه.`);
+  if (overdue.length) notes.push(`💸 ${overdue.length} طالب عليهم أقساط متأخرة بمجموع ${money(overSum)}.`);
+  if (W.unverified) notes.push(`🧾 ${W.unverified} دفعة هذا الأسبوع لم تُؤكَّد بعد.`);
+  if (lateTasks.length) notes.push(`📌 ${lateTasks.length} مهمة فات موعدها ولم تُشطب.`);
+  const topObj = Object.entries(obj).sort((a, b) => b[1] - a[1])[0];
+  if (topObj) notes.push(`🗣️ أكثر سبب رفض هذا الأسبوع: «${L.objection[topObj[0]] || topObj[0]}» (${topObj[1]}).`);
+  if (!notes.length) notes.push('✅ لا توجد مشاكل واضحة هذا الأسبوع.');
+  const summary = `تقرير أوسيا الأسبوعي (${cur.from} إلى ${cur.to})\n` +
+    `• طلاب جدد: ${W.nLeads} (السابق ${P.nLeads})\n• تسجيلات: ${W.nEns} (السابق ${P.nEns})\n• قيمة التسجيلات: ${money(W.sales)}\n• المحصّل: ${money(W.collected)} (≈ ${jodTxt(W.collected)})\n` +
+    `• أول رد (الوسيط): ${fmtMin(W.medianResp)}\n• نسبة التحويل: ${W.conv}%\n• أقساط متأخرة: ${overdue.length} طالب بمجموع ${money(overSum)}\n\n` + notes.join('\n');
+  main.innerHTML = `<div class="head"><h1>🗞️ تقرير الأسبوع</h1><div>
+      <button class="btn" id="wkPrev">→ الأسبوع السابق</button> <button class="btn" id="wkNext" ${end >= today() ? 'disabled' : ''}>الأسبوع التالي ←</button>
+      <button class="btn primary" id="wkCopy">📋 نسخ الملخص للواتساب</button></div></div>
+    <p class="muted">من ${esc(cur.from)} إلى ${esc(cur.to)} (الأحد إلى السبت)، مقارنة بالأسبوع السابق. يظهر للإدارة فقط.</p>
+    <div class="card" style="margin-bottom:12px"><h3 style="margin-top:0">ما الذي يحتاج انتباهك</h3>${notes.map(n => `<div style="margin:4px 0">${esc(n)}</div>`).join('')}</div>
+    <div class="grid k4" style="margin-bottom:12px">
+      ${kpi(W.nLeads, 'طلاب جدد', delta(W.nLeads, P.nLeads))}
+      ${kpi(W.nEns, 'تسجيلات جديدة', delta(W.nEns, P.nEns), 'green')}
+      ${kpi(money(W.sales), 'قيمة التسجيلات', delta(W.sales, P.sales, 'up', money))}
+      ${kpi(money(W.collected), 'المحصّل فعليًا<br><small>≈ ' + jodTxt(W.collected) + '</small>', delta(W.collected, P.collected, 'up', money), 'green')}
+      ${kpi(fmtMin(W.medianResp), 'سرعة أول رد (الوسيط)', delta(W.medianResp ?? null, P.medianResp ?? null, 'down', fmtMin))}
+      ${kpi(W.nLeads ? Math.round(W.within1h / W.nLeads * 100) + '%' : '—', 'رُدّ عليهم خلال ساعة', '')}
+      ${kpi(W.conv + '%', 'نسبة التحويل (طلاب ← تسجيل)', delta(W.conv, P.conv, 'up', x => x + '%'))}
+      ${kpi(money(overSum), 'أقساط متأخرة الآن (' + overdue.length + ' طالب)', '<a href="#/today">عرض في مهامي اليوم</a>', overdue.length ? 'red' : '')}</div>
+    <h2>أداء الفريق هذا الأسبوع</h2>
+    ${bySeller.length ? table([
+      { t: 'الموظف', f: x => `<b>${esc(x.p.full_name)}</b>` },
+      { t: 'طلاب جدد', num: true, f: x => x.leads },
+      { t: 'تسجيلات', num: true, f: x => x.ens },
+      { t: 'قيمة التسجيلات', num: true, f: x => money(x.sales) },
+      { t: 'محادثات في التقرير اليومي', num: true, f: x => x.chats },
+      { t: 'طلاب عليهم أقساط متأخرة', num: true, f: x => x.over || '—' },
+      { t: 'مهام متأخرة', num: true, f: x => x.late ? `<b style="color:#dc2626">${x.late}</b>` : '—' }
+    ], bySeller) : '<div class="empty">لا نشاط مسجّل هذا الأسبوع</div>'}
+    <div class="grid c2" style="margin-top:12px">
+      <div><h2>البرامج هذا الأسبوع</h2>${progRows.length ? table([
+        { t: 'البرنامج', f: r => esc(r.k === '-' ? 'غير محدد' : progName(r.k)) },
+        { t: 'طلاب', num: true, f: r => r.leads }, { t: 'تسجيلات', num: true, f: r => r.ens }, { t: 'القيمة', num: true, f: r => money(r.sales) }
+      ], progRows) : '<div class="empty">—</div>'}</div>
+      <div><h2>من أين جاء الطلاب</h2>${Object.keys(src).length ? table([{ t: 'المصدر', f: r => esc(L.source ? (L.source[r[0]] || r[0]) : r[0]) }, { t: 'العدد', num: true, f: r => r[1] }], Object.entries(src).sort((a, b) => b[1] - a[1])) : '<div class="empty">—</div>'}
+        <h2>أسباب الرفض</h2>${Object.keys(obj).length ? table([{ t: 'السبب', f: r => esc(L.objection[r[0]] || r[0]) }, { t: 'العدد', num: true, f: r => r[1] }], Object.entries(obj).sort((a, b) => b[1] - a[1])) : '<div class="empty">لم يُسجَّل سبب رفض هذا الأسبوع</div>'}</div></div>`;
+  $('#wkPrev').onclick = () => { S.wkEnd = addDays(end, -7); route(); };
+  $('#wkNext').onclick = () => { S.wkEnd = addDays(end, 7); route(); };
+  $('#wkCopy').onclick = async () => { try { await navigator.clipboard.writeText(summary); toast('تم نسخ الملخص. الصقه في واتساب لسالي'); } catch (e) { prompt('انسخ الملخص:', summary); } };
 }
 
 sb.auth.onAuthStateChange((ev) => {
