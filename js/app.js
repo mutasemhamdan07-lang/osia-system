@@ -1318,21 +1318,44 @@ async function viewAdAccounts(main) {
   const costBox = document.createElement('div');
   costBox.innerHTML = `<h2 style="margin-top:22px">تكلفة التسجيل لكل برنامج</h2>
     <div class="filters"><label>من <input type="date" id="acFrom" value="${esc(AF.from)}"></label><label>إلى <input type="date" id="acTo" value="${esc(AF.to)}"></label>
-      <button class="btn sm" id="acMonth">هذا الشهر</button><button class="btn sm" id="acLast">الشهر الماضي</button></div>
+      <button class="btn sm" id="acMonth">هذا الشهر</button><button class="btn sm" id="acLast">الشهر الماضي</button>
+      <button class="btn sm primary" id="acPaste">📥 لصق صرف فيسبوك</button></div>
     <div id="acBody"><div class="empty">جارٍ الحساب…</div></div>`;
   main.appendChild(costBox);
   const setAF = (a, b2) => { AF.from = a; AF.to = b2; route(); };
   $('#acFrom').onchange = ev => setAF(ev.target.value || AF.from, AF.to);
   $('#acTo').onchange = ev => setAF(AF.from, ev.target.value || AF.to);
   $('#acMonth').onclick = () => setAF(today().slice(0, 8) + '01', today());
+  $('#acPaste').onclick = () => modal('لصق صرف فيسبوك', `
+    <p class="full muted">كل أحد تصلك رسالة «صرف فيسبوك الأسبوعي» من Claude. انسخ الأسطر التي تبدأ بـ META| كما هي والصقها هنا، فيُحسب الصرف وتكلفة التسجيل لكل برنامج تلقائيًا. لصق نفس الأيام مرتين لا يكرر الأرقام.</p>
+    <label class="full">الأسطر<textarea name="txt" rows="10" dir="ltr" placeholder="META|1365901695313869|OSIA 25|2026-12-20|12.40|3" required></textarea></label>`,
+  async f => {
+    const rowsIn = String(f.txt || '').split(/\r?\n/).map(l => l.trim()).filter(l => l.startsWith('META|')).map(l => { const [, id, name, day, spend, leads] = l.split('|'); return { meta_account_id: (id || '').trim(), account_name: (name || '').trim(), day: (day || '').trim(), spend_usd: Number(spend) || 0, meta_leads: leads ? Number(leads) || null : null }; });
+    if (!rowsIn.length) { toast('لم أجد أسطرًا تبدأ بـ META|', true); return false; }
+    const { data, error } = await sb.rpc('ingest_meta_spend', { p_rows: rowsIn });
+    if (fail(error)) return false;
+    toast(`تم حفظ ${data} يوم صرف من فيسبوك`); route();
+  }, 'حفظ');
   $('#acLast').onclick = () => { const f1 = addDays(today().slice(0, 8) + '01', -1); setAF(f1.slice(0, 8) + '01', f1); };
   (async () => {
     const toTs = addDays(AF.to, 1);
-    const [{ data: lg }, { data: ens }, { data: lds }] = await Promise.all([
+    const [{ data: lg0 }, { data: ens }, { data: lds }, { data: ms, error: msErr }] = await Promise.all([
       sb.from('ad_account_log').select('account_id,program_id,daily_spend').gte('log_date', AF.from).lte('log_date', AF.to),
       sb.from('enrollments').select('program_id,agreed_price,status').not('invoice_no', 'like', 'OLD-%').gte('created_at', AF.from).lt('created_at', toTs),
-      sb.from('leads').select('program_id').gte('created_at', AF.from).lt('created_at', toTs)
+      sb.from('leads').select('program_id').gte('created_at', AF.from).lt('created_at', toTs),
+      sb.from('meta_spend_daily').select('meta_account_id,account_name,day,spend_usd,meta_leads,synced_at').gte('day', AF.from).lte('day', AF.to)
     ]);
+    // الصرف من فيسبوك تلقائيًا (إن وُجد)، والإدخال اليدوي فقط للحسابات غير المربوطة بفيسبوك
+    const byMeta = {}; rows.forEach(r => { if (r.meta_account_id) byMeta[r.meta_account_id] = r; });
+    const metaRows = msErr ? [] : (ms || []);
+    const unmapped = {};
+    const lgMeta = [];
+    metaRows.forEach(x => { const a = byMeta[x.meta_account_id];
+      if (a) lgMeta.push({ account_id: a.id, program_id: a.program_id, daily_spend: Number(x.spend_usd || 0) });
+      else if (Number(x.spend_usd) > 0) { const u = (unmapped[x.meta_account_id] ||= { id: x.meta_account_id, name: x.account_name, spend: 0 }); u.spend += Number(x.spend_usd); } });
+    const metaAcc = new Set(rows.filter(r => r.meta_account_id).map(r => r.id));
+    const lg = [...lgMeta, ...(lg0 || []).filter(x => !metaAcc.has(x.account_id))];
+    const lastSync = metaRows.reduce((m, x) => x.synced_at > m ? x.synced_at : m, '');
     const P = {};
     const g = id => (P[id || '-'] ||= { id, spend: 0, leads: 0, regs: 0, rev: 0, acc: {} });
     (lg || []).forEach(x => { const o = g(x.program_id); o.spend += Number(x.daily_spend || 0); o.acc[x.account_id] = (o.acc[x.account_id] || 0) + Number(x.daily_spend || 0); });
@@ -1354,7 +1377,10 @@ async function viewAdAccounts(main) {
         <div class="kpi orange"><div class="n">${cpr(tot.spend, tot.regs)}</div><div class="l">متوسط تكلفة التسجيل</div></div>
         <div class="kpi green"><div class="n">${tot.spend > 0 ? (Math.round(tot.rev / tot.spend * 10) / 10) + 'x' : '—'}</div><div class="l">العائد مقابل كل دولار إعلان (${money(tot.rev)} مبيعات)</div></div>
       </div>
-      <p class="muted">الصرف هنا هو مجموع ما سجّلته بزر «تحديث» في الأيام المحددة، لذلك سجّل الصرف كل يوم حتى يكون الرقم دقيقًا. التسجيلات = الفواتير الجديدة في الفترة نفسها للبرنامج نفسه.</p>
+      <p class="muted">${lastSync ? `✅ الصرف من فيسبوك (آخر لصق ${esc(fdt(lastSync))}). الحسابات المربوطة بفيسبوك لا تحتاج إدخالًا يدويًا.` : 'لم يُلصق صرف من فيسبوك بعد. اضغط «📥 لصق صرف فيسبوك» وألصق الأسطر من رسالة Claude الأسبوعية.'} التسجيلات = الفواتير الجديدة في الفترة نفسها للبرنامج نفسه. اربط كل حساب ببرنامجه من زر «تعديل» في جدول الحسابات حتى تُحسب تكلفة التسجيل لكل برنامج.</p>
+      ${Object.keys(unmapped).length ? `<div class="warn"><b>حسابات في فيسبوك صرفت ولم تُربط بحساب في النظام:</b>
+        ${Object.values(unmapped).sort((a, b2) => b2.spend - a.spend).map(u => `<div style="margin:6px 0"><b dir="ltr">${esc(u.name || u.id)}</b> — ${money(u.spend)}
+          <select data-mapsel="${esc(u.id)}"><option value="">اربطه بـ…</option>${rows.filter(r => !r.meta_account_id).map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('')}<option value="new">➕ أنشئ حسابًا جديدًا بهذا الاسم</option></select></div>`).join('')}</div>` : ''}
       ${table([
         { t: 'البرنامج', f: o => o.id ? esc(progName(o.id)) : '<span class="muted">حساب بلا برنامج محدد</span>' },
         { t: 'الصرف', num: true, f: o => money(o.spend) },
@@ -1374,6 +1400,12 @@ async function viewAdAccounts(main) {
         { t: 'تكلفة التسجيل', num: true, f: r => cpr(r.spend, r.regs) }
       ], accRows)}
       <p class="muted">إذا أعلن أكثر من حساب عن البرنامج نفسه، تُقسم تسجيلات البرنامج بينها حسب نسبة صرف كل حساب. الأرخص تكلفة في الأعلى.</p>`;
+    $$('[data-mapsel]', costBox).forEach(sel => sel.onchange = async () => {
+      const mid = sel.dataset.mapsel, v = sel.value; if (!v) return;
+      const u = unmapped[mid];
+      const { error: e2 } = v === 'new' ? await sb.from('ad_accounts').insert({ name: u.name || mid, meta_account_id: mid, active: true }) : await sb.from('ad_accounts').update({ meta_account_id: mid }).eq('id', v);
+      if (!fail(e2)) { toast('تم الربط. اختر البرنامج للحساب من زر «تعديل»'); route(); }
+    });
   })().catch(err => { console.error(err); $('#acBody').innerHTML = `<div class="warn">تعذّر حساب التكلفة: ${esc(err.message)}</div>`; });
 
   // ===== روابط التتبع + الطلاب القادمون من كل حساب =====
