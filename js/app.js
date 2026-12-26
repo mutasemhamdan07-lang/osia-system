@@ -312,7 +312,7 @@ function shell() {
     <div class="topbar"><b>نظام أوسيا</b><button class="btn sm" id="menuBtn">القائمة</button></div>
     <aside class="sidebar" id="sb">
       <div class="brand">نظام أوسيا<small>OSIA Management</small></div>
-      <nav>${NAV.filter(n => isDesigner() ? n.h === '#/brochures' : true).filter(n => (!n.admin || isAdmin()) && (!n.ops || canVerify()) && (!n.consult || (typeof canConsult === 'function' && canConsult()))).map(n => n.sec
+      <nav>${NAV.filter(n => isDesigner() ? ['#/brochures', '#/tasks'].includes(n.h) : true).filter(n => (!n.admin || isAdmin()) && (!n.ops || canVerify()) && (!n.consult || (typeof canConsult === 'function' && canConsult()))).map(n => n.sec
         ? `<div class="sec">${esc(n.sec)}</div>`
         : `<a href="${n.h}">${n.i} ${esc(n.t)}</a>`).join('')}</nav>
       <div class="me">${esc(S.me.full_name)}<br><span class="muted" style="color:#b9c6d6">${esc(L.role[S.me.role])}</span><br>
@@ -355,7 +355,7 @@ const ROUTES = [
   [/^#\/cohort\/([\w-]+)$/, viewCohort],
   [/^#\/schedule$/, (m) => viewSchedule(m)],
   [/^#\/programs$/, viewPrograms],
-  [/^#\/brochures$/, viewBrochures],
+  [/^#\/brochures$/, async m => { await viewBrochures(m); if (isDesigner()) await myTasksBanner(m); }],
   [/^#\/admin\/reports$/, viewReports, true],
   [/^#\/admin\/expenses$/, viewExpenses, true],
   [/^#\/admin\/ads$/, viewAdAccounts, true],
@@ -377,7 +377,7 @@ const ROUTES = [
 async function route() {
   if (!S.me) return;
   let h = location.hash || (isDesigner() ? '#/brochures' : '#/today');
-  if (isDesigner() && h !== '#/brochures') { location.hash = '#/brochures'; return; }
+  if (isDesigner() && !['#/brochures', '#/tasks'].includes(h)) { location.hash = '#/brochures'; return; }
   const main = $('#main');
   if (!main) return;
   $$('.sidebar nav a').forEach(a => a.classList.toggle('active', h.startsWith(a.getAttribute('href'))));
@@ -4027,7 +4027,7 @@ function ttCard(t, showWho) {
 }
 function ttForm(t = {}, after) {
   const admin = isAdmin();
-  const people = S.staff.filter(p => p.active && p.role !== 'designer');
+  const people = S.staff.filter(p => p.active);
   modal(t.id ? 'تعديل المهمة' : 'مهمة جديدة', `
     <label class="full">المهمة *<input name="title" required value="${esc(t.title)}" placeholder="مثال: إصدار شهادات دفعة دبلوم التوحد"></label>
     <label class="full">التفاصيل<textarea name="details" rows="3" placeholder="أي معلومة تحتاجها لإنجاز المهمة">${esc(t.details)}</textarea></label>
@@ -4072,7 +4072,6 @@ function ttBind(root, list, after) {
 }
 // في «مهامي اليوم»: مهامي المطلوبة أولًا
 async function myTasksBanner(main) {
-  if (isDesigner()) return;
   const { data, error } = await sb.from('team_tasks').select('*').eq('assigned_to', S.me.id).eq('status', 'open');
   if (error || !data || !data.length) return;
   const list = data.sort(ttSort);
@@ -4096,7 +4095,7 @@ async function viewTasks(main) {
   const { data, error } = await q;
   if (error) { main.innerHTML = `<div class="warn">جدول المهام غير موجود بعد. شغّل ملف supabase/22_team_tasks.sql<br><small>${esc(error.message)}</small></div>`; return; }
   const list = (data || []).sort(show === 'open' ? ttSort : (a, b) => String(b.done_at).localeCompare(String(a.done_at)));
-  const people = S.staff.filter(p => p.active && p.role !== 'designer');
+  const people = S.staff.filter(p => p.active);
   let body = '';
   if (!list.length) body = `<div class="empty">${show === 'open' ? '🎉 لا توجد مهام مفتوحة' : 'لم تُنجز مهام خلال آخر 30 يومًا'}</div>`;
   else if (admin && !S.ttFor) {
