@@ -315,6 +315,7 @@ const NAV = [
   { h: '#/admin/objections', t: 'تحليل الاعتراضات', i: '🗣️', admin: true },
   { h: '#/admin/handed', t: 'الطلاب المحوّلون', i: '↪️', admin: true },
   { h: '#/admin/suppliers', t: 'الموردون', i: '🏭', admin: true },
+  { h: '#/admin/payers', t: 'متابعة الدافعين', i: '🧾', admin: true },
   { h: '#/invoices', t: 'الفواتير', i: '🧾', admin: true },
   { h: '#/admin/transfers', t: 'الحوالات الواردة', i: '🏦', admin: true },
   { h: '#/admin/funds', t: 'الصناديق', i: '💰', admin: true },
@@ -363,7 +364,7 @@ function shell() {
    الموجّه (Router)
    --------------------------------------------------------------------- */
 const ROUTES = [
-  [/^#\/today$/, async m => { await viewToday(m); await myTasksBanner(m); weeklyNudge(m); }],
+  [/^#\/today$/, async m => { await viewToday(m); await myTasksBanner(m); weeklyNudge(m); payersBanner(m); }],
   [/^#\/tasks$/, m => viewTasks(m)],
   [/^#\/leads(?:\?.*)?$/, viewLeads],
   [/^#\/lead\/([\w-]+)$/, viewLead],
@@ -385,6 +386,8 @@ const ROUTES = [
   [/^#\/admin\/weekly$/, m => viewWeekly(m), true],
   [/^#\/admin\/objections$/, m => viewObjections(m), true],
   [/^#\/admin\/suppliers$/, m => viewSuppliers(m), true],
+  [/^#\/admin\/payers$/, m => viewPayers(m), true],
+  [/^#\/admin\/payer\/([\w-]+)$/, (m, id) => viewPayer(m, id), true],
   [/^#\/admin\/supplier\/([\w-]+)$/, (m, id) => viewSupplier(m, id), true],
   [/^#\/admin\/transfers$/, viewTransfers, true],
   [/^#\/admin\/funds$/, viewFunds, true],
@@ -4633,6 +4636,146 @@ async function viewObjections(main) {
   $('#obProg').onchange = e => { F.prog = e.target.value; route(); };
   $('#obWho').onchange = e => { F.who = e.target.value; route(); };
   $('#objCopy').onclick = async () => { try { await navigator.clipboard.writeText(report); toast('تم نسخ التقرير'); } catch (e) { prompt('انسخ التقرير:', report); } };
+}
+
+/* ---------------------------------------------------------------------
+   🧾 متابعة الدافعين (للإدارة): من بينكم وبينه اتفاق دفع، ومتى موعده، ومن استلم كل دفعة
+   --------------------------------------------------------------------- */
+const PLAN = { monthly: 'شهري', every_n: 'كل عدة أشهر', once: 'دفعة واحدة' };
+const PAY_CUR = ['JOD', 'USD', 'SAR', 'AED', 'OMR', 'KWD', 'QAR', 'BHD', 'ILS', 'EGP', 'IQD', 'EUR'];
+const RECV = ['سالي', 'معتصم', 'حساب البنك', 'حوالة', 'كاش في الأكاديمية'];
+const addMonths = (d, n) => { const x = new Date((d || today()) + 'T12:00:00'); const day = x.getDate(); x.setMonth(x.getMonth() + n); if (x.getDate() < day) x.setDate(0); return x.toISOString().slice(0, 10); };
+const planTxt = p => p.plan === 'every_n' ? `كل ${p.every_months} ${p.every_months === 2 ? 'شهرين' : 'أشهر'}` : PLAN[p.plan];
+const payAmt = (n, c) => n == null ? '—' : `${Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${c === 'JOD' ? 'د.أ' : c === 'USD' ? '$' : c}`;
+const payerState = p => { if (!p.active) return ['', 'متوقف']; if (!p.next_due) return ['b-ok', p.plan === 'once' ? 'مكتمل' : 'بلا موعد'];
+  const t = today(); if (p.next_due < t) return ['b-bad', 'متأخر']; if (p.next_due <= addDays(t, 3)) return ['b-orange', 'قريب']; return ['b-ok', 'في موعده']; };
+async function payersBanner(main) {
+  if (!isAdmin()) return;
+  const { data, error } = await sb.from('payers').select('id,name,next_due,amount,currency').eq('active', true).not('next_due', 'is', null).lte('next_due', addDays(today(), 3)).order('next_due');
+  if (error || !data || !data.length) return;
+  const late = data.filter(p => p.next_due < today()).length;
+  const d = document.createElement('div'); d.className = late ? 'warn' : 'ok-box';
+  d.innerHTML = `🧾 <b>دفعات متفق عليها مستحقة${late ? ` (${late} متأخرة)` : ''}:</b> ${data.slice(0, 6).map(p => `<a href="#/admin/payer/${p.id}">${esc(p.name)}</a> (${esc(p.next_due)} — ${payAmt(p.amount, p.currency)})`).join('، ')} <a class="btn sm" href="#/admin/payers">متابعة الدافعين</a>`;
+  main.prepend(d);
+}
+function payerForm(x = {}) {
+  modal(x.id ? 'تعديل الدافع' : 'إضافة دافع', `
+    <label>الاسم *<input name="name" required value="${esc(x.name || '')}"></label>
+    <label>الرقم / واتساب<input name="phone" dir="ltr" value="${esc(x.phone || '')}" placeholder="+9627..."></label>
+    <label>الدولة<input name="country" value="${esc(x.country || '')}" placeholder="الأردن، فلسطين، السعودية..."></label>
+    <label>مقابل ماذا؟<input name="purpose" value="${esc(x.purpose || '')}" placeholder="مثال: أقساط دبلوم، شراكة، استشارة"></label>
+    <label>طريقة الاتفاق<select name="plan">${Object.entries(PLAN).map(([k, v]) => `<option value="${k}" ${(x.plan || 'monthly') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <label>كل كم شهر؟<input type="number" min="1" max="24" name="every_months" value="${esc(x.every_months || 1)}"></label>
+    <label>المبلغ المتفق عليه كل مرة<input type="number" step="any" name="amount" value="${esc(x.amount ?? '')}"></label>
+    <label>العملة<select name="currency">${PAY_CUR.map(c => `<option ${(x.currency || 'JOD') === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+    <label>تاريخ الدفعة القادمة<input type="date" name="next_due" value="${esc(x.next_due || x.start_date || today())}"></label>
+    <label>عادةً يستلم الدفعة<input name="default_receiver" list="recvList" value="${esc(x.default_receiver || '')}" placeholder="سالي / معتصم / البنك"></label>
+    <datalist id="recvList">${RECV.map(r => `<option value="${esc(r)}">`).join('')}</datalist>
+    <label class="full">ملاحظات<textarea name="notes">${esc(x.notes || '')}</textarea></label>
+    ${x.id ? `<label class="full"><span><input type="checkbox" name="active" ${x.active !== false ? 'checked' : ''}> الاتفاق ما زال قائمًا</span></label>` : ''}`,
+  async f => {
+    f.every_months = f.plan === 'monthly' ? 1 : Math.max(1, Number(f.every_months) || 1);
+    if (f.amount != null) f.amount = Number(f.amount);
+    if (!x.id) f.start_date = f.next_due || today();
+    const { data, error } = x.id ? await sb.from('payers').update(f).eq('id', x.id).select('id').single() : await sb.from('payers').insert(f).select('id').single();
+    if (fail(error)) return false;
+    toast('تم الحفظ'); location.hash = '#/admin/payer/' + data.id; route();
+  });
+}
+function payerReceiptForm(p, r = {}) {
+  modal(r.id ? 'تعديل الدفعة' : 'تسجيل دفعة وصلت من ' + p.name, `
+    <label>التاريخ<input type="date" name="paid_at" value="${esc(r.paid_at || today())}"></label>
+    <label>المبلغ *<input type="number" step="any" min="0.01" name="amount" required value="${esc(r.amount ?? p.amount ?? '')}"></label>
+    <label>العملة<select name="currency">${PAY_CUR.map(c => `<option ${(r.currency || p.currency || 'JOD') === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+    <label>مين استلمها؟<input name="received_by" list="recvList2" value="${esc(r.received_by || p.default_receiver || '')}" placeholder="سالي / معتصم / البنك"></label>
+    <datalist id="recvList2">${RECV.map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+    <label class="full">ملاحظة<input name="note" value="${esc(r.note || '')}"></label>
+    ${!r.id && p.plan !== 'once' && p.next_due ? `<label class="full"><span><input type="checkbox" name="advance" checked> انقل موعد الدفعة القادمة إلى ${esc(addMonths(p.next_due, p.every_months || 1))}</span></label>` : ''}
+    ${!r.id && p.plan === 'once' ? '<label class="full"><span><input type="checkbox" name="finish" checked> هذه آخر دفعة (أغلق الموعد)</span></label>' : ''}`,
+  async f => {
+    const adv = f.advance, fin = f.finish; delete f.advance; delete f.finish;
+    f.amount = Number(f.amount);
+    const { error } = r.id ? await sb.from('payer_receipts').update(f).eq('id', r.id) : await sb.from('payer_receipts').insert({ ...f, payer_id: p.id });
+    if (fail(error)) return false;
+    if (!r.id && (adv || fin)) await sb.from('payers').update({ next_due: fin ? null : addMonths(p.next_due, p.every_months || 1) }).eq('id', p.id);
+    toast('تم تسجيل الدفعة'); route();
+  });
+}
+async function viewPayers(main) {
+  const F = S.payF || (S.payF = { q: '', st: '', act: '1' });
+  const [{ data, error }, { data: rc }] = await Promise.all([
+    sb.from('payers').select('*').order('next_due', { ascending: true, nullsFirst: false }),
+    sb.from('payer_receipts').select('payer_id,paid_at,amount,currency,received_by').gte('paid_at', today().slice(0, 8) + '01')
+  ]);
+  if (error) { main.innerHTML = `<div class="warn">جدول الدافعين غير موجود بعد. شغّل ملف supabase/28_payers.sql<br><small>${esc(error.message)}</small></div>`; return; }
+  const all = data || [], month = rc || [];
+  const lastRc = {}; const { data: lr } = all.length ? await sb.from('payer_receipts').select('payer_id,paid_at,received_by').in('payer_id', all.map(p => p.id)).order('paid_at', { ascending: false }) : { data: [] };
+  (lr || []).forEach(r => { if (!lastRc[r.payer_id]) lastRc[r.payer_id] = r; });
+  const qn = F.q.trim().toLowerCase();
+  const rows = all.filter(p => (F.act !== '1' || p.active) && (!F.st || payerState(p)[1] === F.st) && (!qn || [p.name, p.phone, p.country, p.purpose, p.notes].join(' ').toLowerCase().includes(qn)));
+  const late = all.filter(p => payerState(p)[1] === 'متأخر'), soon = all.filter(p => payerState(p)[1] === 'قريب');
+  const byRecv = {}; month.forEach(r => { const k = (r.received_by || 'غير محدد') + '|' + r.currency; byRecv[k] = (byRecv[k] || 0) + Number(r.amount); });
+  main.innerHTML = `<div class="head"><h1>🧾 متابعة الدافعين</h1><button class="btn primary" id="addPayer">+ إضافة دافع</button></div>
+    <p class="muted">كل شخص أو جهة بينكم وبينها اتفاق دفع: شهري، أو كل عدة أشهر، أو دفعة واحدة. سجّل كل دفعة تصل ومن استلمها، فينتقل الموعد القادم وحده. المتأخر يظهر بالأحمر، ويظهر لك تنبيه في «مهامي اليوم» قبل الموعد بثلاثة أيام. للإدارة فقط.</p>
+    <div class="filters"><input id="pyQ" placeholder="🔍 ابحث بالاسم أو الرقم أو الدولة" value="${esc(F.q)}" style="flex:1;min-width:220px">
+      <select id="pySt"><option value="">كل الحالات</option>${['متأخر', 'قريب', 'في موعده', 'مكتمل'].map(x => `<option ${F.st === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
+      <select id="pyAct"><option value="1">الاتفاقات القائمة</option><option value="" ${F.act !== '1' ? 'selected' : ''}>الكل (مع المتوقفة)</option></select></div>
+    <div class="grid k4" style="margin-bottom:12px">
+      <div class="kpi"><div class="n">${all.filter(p => p.active).length}</div><div class="l">اتفاقات قائمة</div></div>
+      <div class="kpi ${late.length ? 'red' : 'green'}"><div class="n">${late.length}</div><div class="l">متأخرون عن موعدهم</div></div>
+      <div class="kpi ${soon.length ? 'orange' : ''}"><div class="n">${soon.length}</div><div class="l">موعدهم خلال 3 أيام</div></div>
+      <div class="kpi green"><div class="n">${month.length}</div><div class="l">دفعات وصلت هذا الشهر</div></div></div>
+    ${Object.keys(byRecv).length ? `<h2>من استلم هذا الشهر</h2>${table([{ t: 'المستلم', f: r => `<b>${esc(r[0].split('|')[0])}</b>` }, { t: 'المجموع', num: true, f: r => payAmt(r[1], r[0].split('|')[1]) }], Object.entries(byRecv))}` : ''}
+    <h2>الدافعون (${rows.length})</h2>
+    ${rows.length ? table([
+      { t: 'الاسم', f: p => `<a href="#/admin/payer/${p.id}"><b>${esc(p.name)}</b></a>${p.purpose ? `<br><span class="muted">${esc(p.purpose)}</span>` : ''}` },
+      { t: 'الرقم', f: p => `<span dir="ltr">${esc(p.phone || '')}</span> ${p.phone ? waBtn(p.phone, `مرحبًا ${p.name}، نذكّرك بلطف بموعد الدفعة ${p.next_due || ''} بقيمة ${payAmt(p.amount, p.currency)}. شكرًا لك — أكاديمية أوسيا`, 'تذكير') : ''}` },
+      { t: 'الدولة', f: p => esc(p.country || '—') },
+      { t: 'الاتفاق', f: p => `${esc(planTxt(p))}<br><b>${payAmt(p.amount, p.currency)}</b>` },
+      { t: 'الدفعة القادمة', f: p => { const s2 = payerState(p); return `${esc(p.next_due || '—')}<br><span class="badge ${s2[0]}">${s2[1]}</span>`; } },
+      { t: 'آخر دفعة', f: p => lastRc[p.id] ? `${esc(lastRc[p.id].paid_at)}<br><span class="muted">استلمها ${esc(lastRc[p.id].received_by || '—')}</span>` : '—' },
+      { t: '', f: p => `<button class="btn sm green" data-prc="${p.id}">+ وصلت دفعة</button>` }
+    ], rows, p => '#/admin/payer/' + p.id) : `<div class="empty">${all.length ? 'لا نتائج' : 'لا يوجد دافعون بعد. اضغط «+ إضافة دافع».'}</div>`}`;
+  $('#addPayer').onclick = () => payerForm();
+  let tm; $('#pyQ').oninput = e => { F.q = e.target.value; clearTimeout(tm); tm = setTimeout(() => { route(); setTimeout(() => { const i = $('#pyQ'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 50); }, 350); };
+  $('#pySt').onchange = e => { F.st = e.target.value; route(); };
+  $('#pyAct').onchange = e => { F.act = e.target.value; route(); };
+  $$('[data-prc]', main).forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); payerReceiptForm(all.find(p => p.id === b.dataset.prc)); });
+}
+async function viewPayer(main, id) {
+  const [{ data: p, error }, { data: rc }] = await Promise.all([
+    sb.from('payers').select('*').eq('id', id).single(),
+    sb.from('payer_receipts').select('*').eq('payer_id', id).order('paid_at', { ascending: false })
+  ]);
+  if (fail(error) || !p) { main.innerHTML = '<div class="empty">غير موجود</div>'; return; }
+  const list = rc || [], st = payerState(p);
+  const tot = {}; list.forEach(r => tot[r.currency] = (tot[r.currency] || 0) + Number(r.amount));
+  main.innerHTML = `<div class="head"><h1>🧾 ${esc(p.name)} <span class="badge ${st[0]}">${st[1]}</span></h1><div><a class="btn" href="#/admin/payers">→ كل الدافعين</a> <button class="btn green" id="pRc">+ وصلت دفعة</button> <button class="btn" id="pEd">تعديل</button> <button class="btn danger" id="pDel">حذف</button></div></div>
+    <div class="grid c2"><div class="card"><dl class="dl">
+      <dt>الرقم</dt><dd><span dir="ltr">${esc(p.phone || '—')}</span> ${p.phone ? waBtn(p.phone, `مرحبًا ${p.name}، نذكّرك بلطف بموعد الدفعة ${p.next_due || ''} بقيمة ${payAmt(p.amount, p.currency)}. شكرًا لك — أكاديمية أوسيا`, 'تذكير بالدفع') : ''}</dd>
+      <dt>الدولة</dt><dd>${esc(p.country || '—')}</dd>
+      <dt>مقابل</dt><dd>${esc(p.purpose || '—')}</dd>
+      <dt>الاتفاق</dt><dd>${esc(planTxt(p))} — <b>${payAmt(p.amount, p.currency)}</b></dd>
+      <dt>الدفعة القادمة</dt><dd><b>${esc(p.next_due || '—')}</b></dd>
+      <dt>يستلم عادةً</dt><dd>${esc(p.default_receiver || '—')}</dd>
+      <dt>بدأ الاتفاق</dt><dd>${esc(p.start_date || '—')}</dd></dl>
+      ${p.notes ? `<p style="white-space:pre-wrap">${esc(p.notes)}</p>` : ''}</div>
+      <div class="card"><h3>مجموع ما وصل منه</h3>${Object.keys(tot).length ? Object.entries(tot).map(([c, n]) => `<div class="kpi green" style="margin-bottom:6px"><div class="n">${payAmt(n, c)}</div><div class="l">${list.filter(r => r.currency === c).length} دفعة</div></div>`).join('') : '<div class="empty">لم تصل أي دفعة بعد</div>'}</div></div>
+    <h2>سجل الدفعات</h2>
+    ${list.length ? table([
+      { t: 'التاريخ', f: r => esc(r.paid_at) },
+      { t: 'المبلغ', num: true, f: r => `<b>${payAmt(r.amount, r.currency)}</b>` },
+      { t: 'مين استلمها', f: r => `<b>${esc(r.received_by || '—')}</b>` },
+      { t: 'ملاحظة', f: r => esc(r.note || '') },
+      { t: '', f: r => `<button class="btn sm" data-re="${r.id}">تعديل</button> <button class="btn sm danger" data-rd="${r.id}">حذف</button>` }
+    ], list) : '<div class="empty">لا توجد دفعات مسجّلة</div>'}`;
+  $('#pRc').onclick = () => payerReceiptForm(p);
+  $('#pEd').onclick = () => payerForm(p);
+  $('#pDel').onclick = async () => { if (!confirm('حذف «' + p.name + '» وكل سجل دفعاته نهائيًا؟ (إذا انتهى الاتفاق، الأفضل «تعديل» وإلغاء «الاتفاق ما زال قائمًا»)')) return;
+    const { error: e } = await sb.from('payers').delete().eq('id', p.id); if (fail(e)) return; toast('تم الحذف'); location.hash = '#/admin/payers'; };
+  $$('[data-re]', main).forEach(b => b.onclick = () => payerReceiptForm(p, list.find(r => r.id === b.dataset.re)));
+  $$('[data-rd]', main).forEach(b => b.onclick = async () => { if (!confirm('حذف هذه الدفعة؟')) return;
+    const { error: e } = await sb.from('payer_receipts').delete().eq('id', b.dataset.rd); if (fail(e)) return; toast('تم الحذف'); route(); });
 }
 
 sb.auth.onAuthStateChange((ev) => {
