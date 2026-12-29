@@ -4645,7 +4645,7 @@ const PLAN = { monthly: 'شهري', every_n: 'كل عدة أشهر', once: 'دف
 const PAY_CUR = ['JOD', 'USD', 'SAR', 'AED', 'OMR', 'KWD', 'QAR', 'BHD', 'ILS', 'EGP', 'IQD', 'EUR'];
 const RECV = ['حوالة', 'حساب البنك', 'كاش في الأكاديمية', 'سالي', 'معتصم'];
 const addMonths = (d, n) => { const x = new Date((d || today()) + 'T12:00:00'); const day = x.getDate(); x.setMonth(x.getMonth() + n); if (x.getDate() < day) x.setDate(0); return x.toISOString().slice(0, 10); };
-const planTxt = p => p.plan === 'every_n' ? `كل ${p.every_months} ${p.every_months === 2 ? 'شهرين' : 'أشهر'}` : PLAN[p.plan];
+const planTxt = p => { if (p.plan !== 'every_n') return PLAN[p.plan]; const n = Number(p.every_months) || 1; return n === 1 ? 'شهري' : n === 2 ? 'كل شهرين' : n <= 10 ? `كل ${n} أشهر` : `كل ${n} شهرًا`; };
 const payAmt = (n, c) => n == null ? '—' : `${Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${c === 'JOD' ? 'د.أ' : c === 'USD' ? '$' : c}`;
 const payerState = p => { if (!p.active) return ['', 'متوقف']; if (!p.next_due) return ['b-ok', p.plan === 'once' ? 'مكتمل' : 'بلا موعد'];
   const t = today(); if (p.next_due < t) return ['b-bad', 'متأخر']; if (p.next_due <= addDays(t, 3)) return ['b-orange', 'قريب']; return ['b-ok', 'في موعده']; };
