@@ -332,3 +332,12 @@ input:focus,select:focus,textarea:focus{outline:2px solid #b8d3f2;border-color:v
 .dz-c { flex: 0 0 22px; height: 22px; border: 2px solid #94a3b8; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: #fff; line-height: 1; }
 .dz-st.ok .dz-c { background: #1f8a4c; border-color: #1f8a4c; }
 .dz-bar input, .dz-bar select { width: auto; }
+.dz-st.wip { background: #fff5e2; color: #94590a; border-color: #f1d9a6; }
+.dz-w { display: flex; gap: 4px; margin-top: 6px; min-width: 118px; }
+.dz-w button { font: inherit; font-size: 12.5px; flex: 1; padding: 4px 8px; border: 1px solid var(--line); border-radius: 16px; background: #fff; color: var(--gray); cursor: pointer; }
+.dz-w button.on { color: #fff; font-weight: 700; }
+.dz-w button.eman { background: #7c3aed; border-color: #7c3aed; }
+.dz-w button.alaa { background: #0e7490; border-color: #0e7490; }
+.dz-t { display: inline-block; padding: 3px 12px; border-radius: 16px; font-size: 13px; }
+.dz-t.eman { background: #f1ebfe; color: #6426cf; }
+.dz-t.alaa { background: #e0f4f8; color: #0b5e74; }
