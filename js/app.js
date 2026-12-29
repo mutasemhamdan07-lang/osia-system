@@ -340,6 +340,7 @@ const NAV = [
   { h: '#/admin/trainers', t: 'مستحقات المدربين', i: '🧑‍🏫', admin: true },
   { h: '#/admin/daily', t: 'تقارير المبيعات اليومية', i: '🗂️', admin: true },
   { h: '#/admin/handoffs', t: 'تحويلات المسنجر للمبيعات', i: '↪️', admin: true },
+  { h: '#/admin/designs', t: 'تصاميم الدورات', i: '🎨', admin: true },
   { h: '#/admin/ads', t: 'الحسابات الإعلانية', i: '📣', admin: true },
   { h: '#/admin/reports', t: 'التقارير والأرباح', i: '📊', admin: true },
   { h: '#/admin/expenses', t: 'المصاريف', i: '🧾', admin: true },
@@ -399,6 +400,7 @@ const ROUTES = [
   [/^#\/admin\/reports$/, viewReports, true],
   [/^#\/admin\/expenses$/, viewExpenses, true],
   [/^#\/admin\/ads$/, viewAdAccounts, true],
+  [/^#\/admin\/designs$/, m => viewDesigns(m), true],
   [/^#\/admin\/handed$/, m => viewHanded(m), true],
   [/^#\/admin\/weekly$/, m => viewWeekly(m), true],
   [/^#\/admin\/objections$/, m => viewObjections(m), true],
@@ -4653,6 +4655,170 @@ async function viewObjections(main) {
   $('#obProg').onchange = e => { F.prog = e.target.value; route(); };
   $('#obWho').onchange = e => { F.who = e.target.value; route(); };
   $('#objCopy').onclick = async () => { try { await navigator.clipboard.writeText(report); toast('تم نسخ التقرير'); } catch (e) { prompt('انسخ التقرير:', report); } };
+}
+
+/* ---------------------------------------------------------------------
+   🎨 تصاميم الدورات (للإدارة): لكل دورة في الشهر، هل البوست والستوري والريلز جاهزة؟ مع رفع الملفات
+   الدورات التي لها موعد بدء في «جدول الدورات الشهري» تظهر وحدها، وغيرها يُضاف يدويًا
+   --------------------------------------------------------------------- */
+const DZ = { post: { t: 'البوست', i: '🖼️' }, story: { t: 'الستوري', i: '📱' }, reel: { t: 'الريلز', i: '🎬' } };
+const DZ_MAX = 50 * 1024 * 1024;
+const dzMonthAdd = (m, n) => { const [y, mo] = m.split('-').map(Number); const x = y * 12 + mo - 1 + n; return `${Math.floor(x / 12)}-${String(x % 12 + 1).padStart(2, '0')}`; };
+const dzMB = b => (Number(b || 0) / 1048576).toLocaleString('en-US', { maximumFractionDigits: 1 }) + ' ميجا';
+const dzExt = n => { const m = /\.([a-z0-9]+)$/i.exec(n || ''); return m ? m[1].toLowerCase() : ''; };
+async function viewDesigns(main) {
+  // من منتصف الشهر نفتح على الشهر القادم لأن التصاميم تُجهَّز قبله
+  const now = today(), cur = now.slice(0, 7);
+  const F = JSON.parse(sessionStorage.getItem('dzF') || 'null') || { m: Number(now.slice(8)) >= 15 ? dzMonthAdd(cur, 1) : cur, show: '' };
+  const save = () => sessionStorage.setItem('dzF', JSON.stringify(F));
+  const first = F.m + '-01', next = dzMonthAdd(F.m, 1) + '-01';
+  const [d, c, u] = await Promise.all([
+    sb.from('course_designs').select('*, files:course_design_files(*)').eq('month', first).order('created_at'),
+    sb.from('cohorts').select('id,program_id,start_date').gte('start_date', first).lt('start_date', next).neq('status', 'cancelled').order('start_date'),
+    sb.from('course_design_files').select('size_bytes')
+  ]);
+  const err = d.error || c.error || u.error;
+  if (err) throw err;
+  const rows = (d.data || []).map(r => ({ ...r, files: (r.files || []).sort((a, b) => a.created_at < b.created_at ? -1 : 1) }));
+  (c.data || []).forEach(x => {
+    let r = rows.find(y => y.program_id === x.program_id);
+    if (!r) rows.push(r = { id: null, program_id: x.program_id, files: [] });
+    if (!r.start) r.start = x.start_date;
+  });
+  rows.sort((a, b) => (a.start || '9').localeCompare(b.start || '9'));
+  const kinds = Object.keys(DZ);
+  const nReady = r => kinds.filter(k => r[k + '_ready']).length;
+  const missing = k => rows.filter(r => !r[k + '_ready']).length;
+  const list = rows.filter(r => !F.show || (F.show === 'done' ? nReady(r) === 3 : F.show === 'open' ? nReady(r) < 3 : !r[F.show + '_ready']));
+  const used = (u.data || []).reduce((s, x) => s + Number(x.size_bytes || 0), 0);
+  const cell = (r, k) => {
+    const ok = r[k + '_ready'], n = r.files.filter(f => f.kind === k).length, key = `${r.program_id}|${k}`;
+    return `<div class="dz ${ok ? 'ok' : ''}"><button type="button" class="dz-st" data-dzt="${key}" title="اضغط لتغيير الحالة">${ok ? '✅ جاهز' : '⏳ غير جاهز'}</button>
+      <div class="dz-b"><button type="button" class="btn sm ${ok ? '' : 'primary'}" data-dzu="${key}">⬆️ رفع</button>${n ? `<button type="button" class="btn sm" data-dzv="${key}">👁️ عرض (${n})</button>` : ''}</div></div>`;
+  };
+  main.innerHTML = `<div class="head"><h1>🎨 تصاميم الدورات</h1><button class="btn primary" id="dzAdd">+ إضافة دورة</button></div>
+    <p class="muted">لكل دورة تُطرح في الشهر: هل البوست والستوري والريلز جاهزة؟ عند رفع الملف تصير الحالة «جاهز» وحدها، ويمكنك تغييرها بالضغط عليها. الدورات التي لها تاريخ بدء في «جدول الدورات الشهري» تظهر هنا وحدها.</p>
+    <div class="filters dz-bar"><button class="btn" id="dzPrev">الشهر السابق</button><input type="month" id="dzM" value="${esc(F.m)}"><button class="btn" id="dzNext">الشهر التالي</button>
+      <select id="dzS">${opts({ open: 'الناقصة فقط', done: 'المكتملة فقط', post: 'ينقصها البوست', story: 'ينقصها الستوري', reel: 'ينقصها الريلز' }, F.show, 'كل الدورات')}</select></div>
+    <div class="grid k4" style="margin-bottom:12px">
+      <div class="kpi green"><div class="n">${rows.filter(r => nReady(r) === 3).length} من ${rows.length}</div><div class="l">دورات مكتملة التصاميم</div></div>
+      ${kinds.map(k => `<div class="kpi ${missing(k) ? 'orange' : 'green'}"><div class="n">${missing(k)}</div><div class="l">${DZ[k].i} ينقصها ${DZ[k].t}</div></div>`).join('')}</div>
+    ${rows.length ? table([
+      { t: 'الدورة', f: r => `<b>${esc(progName(r.program_id))}</b><br><span class="muted">${r.start ? 'تبدأ ' + esc(r.start) : 'أُضيفت يدويًا'}</span>${r.notes ? `<br><span class="muted">📝 ${esc(r.notes)}</span>` : ''}` },
+      ...kinds.map(k => ({ t: DZ[k].i + ' ' + DZ[k].t, f: r => cell(r, k) })),
+      { t: 'الاكتمال', f: r => `<span class="badge ${nReady(r) === 3 ? 'b-ok' : 'b-orange'}">${nReady(r)} من 3</span>` },
+      { t: '', f: r => `<button class="btn sm" data-dzn="${r.program_id}">📝 ملاحظة</button>${r.id && !r.start ? ` <button class="btn sm danger" data-dzd="${r.program_id}">حذف</button>` : ''}` }
+    ], list) : '<div class="table-wrap"><div class="empty">لا توجد دورات لهذا الشهر بعد. اضغط «+ إضافة دورة».</div></div>'}
+    <p class="muted">المساحة المستعملة للتصاميم: ${dzMB(used)}. المساحة المجانية لكل ملفات النظام 1000 ميجا تقريبًا.</p>`;
+
+  const by = id => rows.find(r => r.program_id === id);
+  const split = v => { const [id, k] = v.split('|'); return [by(id), k]; };
+  // الدورة القادمة من الجدول ليس لها سطر بعد، فننشئه عند أول تعديل
+  const patch = async (r, upd) => {
+    const { data, error } = await sb.from('course_designs').upsert({ month: first, program_id: r.program_id, ...upd }, { onConflict: 'month,program_id' }).select('id').single();
+    if (fail(error)) return false;
+    r.id = data.id; Object.assign(r, upd);
+    return true;
+  };
+  const go = m => { if (/^\d{4}-\d{2}$/.test(m)) { F.m = m; save(); route(); } };
+  $('#dzPrev').onclick = () => go(dzMonthAdd(F.m, -1));
+  $('#dzNext').onclick = () => go(dzMonthAdd(F.m, 1));
+  $('#dzM').onchange = e => go(e.target.value);
+  $('#dzS').onchange = e => { F.show = e.target.value; save(); route(); };
+  $('#dzAdd').onclick = () => progPicker(modal('إضافة دورة إلى تصاميم شهر ' + F.m, `
+    <label class="full">الدورة / الدبلوم *<select name="program_id" required>${programOpts(null, '— اختر الدورة —')}</select></label>
+    <label class="full">ملاحظة<textarea name="notes" placeholder="مثال: نركز في الإعلان على الشهادة"></textarea></label>`,
+  async f => {
+    if (by(f.program_id)) { toast('هذه الدورة موجودة في هذا الشهر', true); return false; }
+    if (!(await patch({ program_id: f.program_id }, { notes: f.notes }))) return false;
+    toast('تمت إضافة الدورة'); route();
+  }, 'إضافة'));
+  $$('[data-dzt]', main).forEach(b => b.onclick = async () => {
+    const [r, k] = split(b.dataset.dzt);
+    b.disabled = true;
+    if (await patch(r, { [k + '_ready']: !r[k + '_ready'] })) route(); else b.disabled = false;
+  });
+  $$('[data-dzn]', main).forEach(b => b.onclick = () => {
+    const r = by(b.dataset.dzn);
+    modal('ملاحظة — ' + progName(r.program_id), `<label class="full">الملاحظة<textarea name="notes">${esc(r.notes || '')}</textarea></label>`,
+      async f => { if (!(await patch(r, { notes: f.notes }))) return false; toast('تم الحفظ'); route(); });
+  });
+  $$('[data-dzd]', main).forEach(b => b.onclick = async () => {
+    const r = by(b.dataset.dzd);
+    if (!confirm(`حذف «${progName(r.program_id)}» من تصاميم هذا الشهر${r.files.length ? ' مع كل ملفاتها' : ''}؟`)) return;
+    const paths = r.files.filter(f => f.path).map(f => f.path);
+    if (paths.length && fail((await sb.storage.from('designs').remove(paths)).error)) return;
+    if (!fail((await sb.from('course_designs').delete().eq('id', r.id)).error)) { toast('تم الحذف'); route(); }
+  });
+  $$('[data-dzu]', main).forEach(b => b.onclick = () => { const [r, k] = split(b.dataset.dzu); designUpload(r, k, patch); });
+  $$('[data-dzv]', main).forEach(b => b.onclick = () => { const [r, k] = split(b.dataset.dzv); designFiles(r, k, patch); });
+}
+function designUpload(r, k, patch) {
+  const form = modal(`رفع ${DZ[k].t} — ${progName(r.program_id)}`, `
+    <label class="full">الملف من جهازك (يمكنك اختيار أكثر من ملف، وكل ملف حتى 50 ميجا)<input type="file" name="dz_file" multiple accept="${k === 'post' ? 'image/*,video/*,.pdf' : 'image/*,video/*'}"></label>
+    <label class="full">أو رابط (Drive أو Canva)<input name="link" type="url" dir="ltr" placeholder="https://"></label>
+    <p class="muted full">إذا كان الفيديو أكبر من 50 ميجا فارفعه على Google Drive والصق رابطه هنا.</p>`,
+  async (f, fm) => {
+    const files = [...$('input[name=dz_file]', fm).files];
+    if (!files.length && !f.link) { toast('اختر ملفًا أو الصق رابطًا', true); return false; }
+    if (f.link && !/^https:\/\//i.test(f.link)) { toast('الرابط يجب أن يبدأ بـ https://', true); return false; }
+    const big = files.find(x => x.size > DZ_MAX);
+    if (big) { toast(`الملف «${big.name}» حجمه ${dzMB(big.size)}، والحد 50 ميجا. ارفعه على Drive والصق رابطه.`, true); return false; }
+    if (!r.id && !(await patch(r, {}))) return false;
+    const btn = $('button[type=submit]', fm), txt = btn.textContent;
+    let done = 0, bad = false;
+    for (const x of files) {
+      btn.textContent = files.length > 1 ? `جارٍ الرفع ${done + 1} من ${files.length}…` : 'جارٍ الرفع…';
+      const path = `${r.id}/${k}-${Date.now()}-${done}${dzExt(x.name) ? '.' + dzExt(x.name) : ''}`;
+      const up = await sb.storage.from('designs').upload(path, x, { contentType: x.type || 'application/octet-stream' });
+      if (fail(up.error)) { bad = true; break; }
+      const ins = await sb.from('course_design_files').insert({ design_id: r.id, kind: k, path, name: x.name, size_bytes: x.size });
+      if (fail(ins.error)) { await sb.storage.from('designs').remove([path]); bad = true; break; }
+      done++;
+    }
+    if (!bad && f.link) { if (fail((await sb.from('course_design_files').insert({ design_id: r.id, kind: k, link: f.link, name: 'رابط' })).error)) bad = true; else done++; }
+    btn.textContent = txt;
+    if (done) { await patch(r, { [k + '_ready']: true }); route(); }
+    if (bad && !done) return false;
+    toast(bad ? `رُفع ${done} فقط، والباقي لم يُرفع. أعد المحاولة للباقي.` : 'تم الرفع، والحالة الآن «جاهز»', bad);
+  }, 'رفع');
+  return form;
+}
+async function designFiles(r, k, patch) {
+  const files = r.files.filter(f => f.kind === k);
+  const stored = files.filter(f => f.path);
+  const urls = {};
+  if (stored.length) {
+    const { data, error } = await sb.storage.from('designs').createSignedUrls(stored.map(f => f.path), 3600);
+    if (fail(error)) return;
+    (data || []).forEach(x => { urls[x.path] = x.signedUrl; });
+  }
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  const prev = f => { const s = urls[f.path], e = dzExt(f.path); if (!s) return '';
+    return /^(png|jpe?g|webp|gif)$/.test(e) ? `<img src="${esc(s)}" alt="">` : /^(mp4|mov|webm|m4v)$/.test(e) ? `<video src="${esc(s)}" controls preload="metadata"></video>` : ''; };
+  bg.innerHTML = `<div class="modal"><h2>${DZ[k].i} ${DZ[k].t} — ${esc(progName(r.program_id))}</h2><div class="dz-files">${files.map(f => `<div class="dz-f">${prev(f)}
+      <div class="muted dz-n" dir="auto">${esc(f.link || f.name)}${f.size_bytes ? ` (${dzMB(f.size_bytes)})` : ''}</div>
+      <div>${f.link ? `<a class="btn sm green" target="_blank" rel="noopener" href="${esc(f.link)}">🔗 فتح الرابط</a>` : `<button class="btn sm green" data-dl="${f.id}">⬇️ تحميل</button>`}
+      <button class="btn sm danger" data-rm="${f.id}">حذف</button></div></div>`).join('')}</div>
+    <div class="foot"><button class="btn" data-close>إغلاق</button></div></div>`;
+  document.body.appendChild(bg);
+  bg.addEventListener('click', e => { if (e.target === bg || e.target.hasAttribute('data-close')) bg.remove(); });
+  $$('[data-dl]', bg).forEach(b => b.onclick = async () => {
+    const f = files.find(x => x.id === b.dataset.dl);
+    const { data, error } = await sb.storage.from('designs').createSignedUrl(f.path, 300, { download: `${DZ[k].t} - ${progName(r.program_id)}${files.length > 1 ? ' ' + (files.indexOf(f) + 1) : ''}.${dzExt(f.path) || 'bin'}` });
+    if (fail(error)) return;
+    const a = document.createElement('a'); a.href = data.signedUrl; a.target = '_blank'; a.rel = 'noopener';
+    document.body.appendChild(a); a.click(); a.remove();
+  });
+  $$('[data-rm]', bg).forEach(b => b.onclick = async () => {
+    const f = files.find(x => x.id === b.dataset.rm);
+    if (!confirm('حذف هذا الملف نهائيًا؟')) return;
+    if (f.path && fail((await sb.storage.from('designs').remove([f.path])).error)) return;
+    if (fail((await sb.from('course_design_files').delete().eq('id', f.id)).error)) return;
+    if (files.length === 1) await patch(r, { [k + '_ready']: false });
+    toast('تم الحذف'); bg.remove(); route();
+  });
 }
 
 /* ---------------------------------------------------------------------
