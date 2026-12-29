@@ -1,0 +1,20 @@
+-- 29) متابعة دفعات الطلاب متاحة لكل الفريق (الإدارة والمبيعات والمتابعة). الحذف للإدارة فقط
+drop policy if exists p_payers_admin on public.payers;
+drop policy if exists p_payers_sel on public.payers;
+drop policy if exists p_payers_ins on public.payers;
+drop policy if exists p_payers_upd on public.payers;
+drop policy if exists p_payers_del on public.payers;
+create policy p_payers_sel on public.payers for select using (public.is_staff());
+create policy p_payers_ins on public.payers for insert with check (public.is_staff());
+create policy p_payers_upd on public.payers for update using (public.is_staff());
+create policy p_payers_del on public.payers for delete using (public.is_admin());
+drop policy if exists p_payrc_admin on public.payer_receipts;
+drop policy if exists p_payrc_sel on public.payer_receipts;
+drop policy if exists p_payrc_ins on public.payer_receipts;
+drop policy if exists p_payrc_upd on public.payer_receipts;
+drop policy if exists p_payrc_del on public.payer_receipts;
+create policy p_payrc_sel on public.payer_receipts for select using (public.is_staff());
+create policy p_payrc_ins on public.payer_receipts for insert with check (public.is_staff());
+create policy p_payrc_upd on public.payer_receipts for update using (public.is_staff());
+create policy p_payrc_del on public.payer_receipts for delete using (public.is_admin());
+select 'ok' as result;
