@@ -4662,6 +4662,7 @@ async function viewObjections(main) {
    الدورات التي لها موعد بدء في «جدول الدورات الشهري» تظهر وحدها، وغيرها يُضاف يدويًا
    --------------------------------------------------------------------- */
 const DZ = { post: { t: 'البوست', i: '🖼️' }, story: { t: 'الستوري', i: '📱' }, reel: { t: 'الريلز', i: '🎬' } };
+const DZ_WHO = { eman: 'إيمان', alaa: 'آلاء' };   // مع من العمل ما دام قيد التجهيز
 const dzMonthAdd = (m, n) => { const [y, mo] = m.split('-').map(Number); const x = y * 12 + mo - 1 + n; return `${Math.floor(x / 12)}-${String(x % 12 + 1).padStart(2, '0')}`; };
 async function viewDesigns(main) {
   // من منتصف الشهر نفتح على الشهر القادم لأن التصاميم تُجهَّز قبله
@@ -4685,16 +4686,19 @@ async function viewDesigns(main) {
   const kinds = Object.keys(DZ);
   const nReady = r => kinds.filter(k => r[k + '_ready']).length;
   const missing = k => rows.filter(r => !r[k + '_ready']).length;
-  const list = rows.filter(r => !F.show || (F.show === 'done' ? nReady(r) === 3 : F.show === 'open' ? nReady(r) < 3 : !r[F.show + '_ready']));
-  const cell = (r, k) => { const ok = !!r[k + '_ready'];
-    return `<button type="button" role="checkbox" aria-checked="${ok}" class="dz-st ${ok ? 'ok' : ''}" data-dzt="${r.program_id}|${k}"><span class="dz-c">${ok ? '✓' : ''}</span>${ok ? 'جاهز' : 'غير جاهز'}</button>`; };
+  const withW = (r, k, w) => !r[k + '_ready'] && r[k + '_by'] === w;
+  const list = rows.filter(r => !F.show || (F.show === 'done' ? nReady(r) === 3 : F.show === 'open' ? nReady(r) < 3 : DZ_WHO[F.show] ? kinds.some(k => withW(r, k, F.show)) : !r[F.show + '_ready']));
+  const cell = (r, k) => { const ok = !!r[k + '_ready'], by = r[k + '_by'], key = `${r.program_id}|${k}`;
+    return `<button type="button" role="checkbox" aria-checked="${ok}" class="dz-st ${ok ? 'ok' : by ? 'wip' : ''}" data-dzt="${key}"><span class="dz-c">${ok ? '✓' : ''}</span>${ok ? 'جاهز' : by ? 'قيد التجهيز' : 'غير جاهز'}</button>
+      <div class="dz-w" role="group" aria-label="مع من؟">${Object.entries(DZ_WHO).map(([w, n]) => `<button type="button" aria-pressed="${by === w}" class="${by === w ? 'on ' + w : ''}" data-dzw="${key}|${w}">${n}</button>`).join('')}</div>`; };
   main.innerHTML = `<div class="head"><h1>🎨 تصاميم الدورات</h1><button class="btn primary" id="dzAdd">+ إضافة دورة</button></div>
-    <p class="muted">لكل دورة تُطرح في الشهر: اضغط على الخانة لتضع علامة صح عندما يجهز البوست أو الستوري أو الريلز، واضغط مرة ثانية لإزالتها. الدورات التي لها تاريخ بدء في «جدول الدورات الشهري» تظهر هنا وحدها.</p>
+    <p class="muted">لكل دورة تُطرح في الشهر: اضغط على الخانة لتضع علامة صح عندما يجهز البوست أو الستوري أو الريلز، واضغط مرة ثانية لإزالتها. وتحت كل خانة اختر مع من العمل: إيمان أو آلاء. الدورات التي لها تاريخ بدء في «جدول الدورات الشهري» تظهر هنا وحدها.</p>
     <div class="filters dz-bar"><button class="btn" id="dzPrev">الشهر السابق</button><input type="month" id="dzM" value="${esc(F.m)}"><button class="btn" id="dzNext">الشهر التالي</button>
-      <select id="dzS">${opts({ open: 'الناقصة فقط', done: 'المكتملة فقط', post: 'ينقصها البوست', story: 'ينقصها الستوري', reel: 'ينقصها الريلز' }, F.show, 'كل الدورات')}</select></div>
+      <select id="dzS">${opts({ open: 'الناقصة فقط', done: 'المكتملة فقط', post: 'ينقصها البوست', story: 'ينقصها الستوري', reel: 'ينقصها الريلز', eman: 'قيد التجهيز مع إيمان', alaa: 'قيد التجهيز مع آلاء' }, F.show, 'كل الدورات')}</select></div>
     <div class="grid k4" style="margin-bottom:12px">
       <div class="kpi green"><div class="n">${rows.filter(r => nReady(r) === 3).length} من ${rows.length}</div><div class="l">دورات مكتملة التصاميم</div></div>
       ${kinds.map(k => `<div class="kpi ${missing(k) ? 'orange' : 'green'}"><div class="n">${missing(k)}</div><div class="l">${DZ[k].i} ينقصها ${DZ[k].t}</div></div>`).join('')}</div>
+    <p>${Object.entries(DZ_WHO).map(([w, n]) => `<span class="dz-t ${w}">مع ${n} الآن: <b>${rows.reduce((t, r) => t + kinds.filter(k => withW(r, k, w)).length, 0)}</b></span>`).join(' ')}</p>
     ${rows.length ? table([
       { t: 'الدورة', f: r => `<b>${esc(progName(r.program_id))}</b><br><span class="muted">${r.start ? 'تبدأ ' + esc(r.start) : 'أُضيفت يدويًا'}</span>${r.notes ? `<br><span class="muted">📝 ${esc(r.notes)}</span>` : ''}` },
       ...kinds.map(k => ({ t: DZ[k].i + ' ' + DZ[k].t, f: r => cell(r, k) })),
@@ -4728,6 +4732,11 @@ async function viewDesigns(main) {
     const [r, k] = split(b.dataset.dzt);
     b.disabled = true;
     if (await patch(r, { [k + '_ready']: !r[k + '_ready'] })) route(); else b.disabled = false;
+  });
+  $$('[data-dzw]', main).forEach(b => b.onclick = async () => {
+    const [id, k, w] = b.dataset.dzw.split('|'), r = by(id);
+    b.disabled = true;   // الضغط على الاسم المختار يلغي الاختيار
+    if (await patch(r, { [k + '_by']: r[k + '_by'] === w ? null : w })) route(); else b.disabled = false;
   });
   $$('[data-dzn]', main).forEach(b => b.onclick = () => {
     const r = by(b.dataset.dzn);
