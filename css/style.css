@@ -346,3 +346,7 @@ input:focus,select:focus,textarea:focus{outline:2px solid #b8d3f2;border-color:v
 .dz-p.on { color: #1d4ed8; font-weight: 700; }
 .dz-p.on .dz-c { background: #2563eb; border-color: #2563eb; }
 .dz-t.unpub { background: #e6eefd; color: #1d4ed8; }
+.dz-p.promoted { margin-top: 0; }
+.dz-p.promoted.on { color: #be185d; }
+.dz-p.promoted.on .dz-c { background: #db2777; border-color: #db2777; }
+.dz-t.unprom { background: #fde8f1; color: #be185d; }
