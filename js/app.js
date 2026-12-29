@@ -340,6 +340,7 @@ const NAV = [
   { h: '#/admin/trainers', t: 'مستحقات المدربين', i: '🧑‍🏫', admin: true },
   { h: '#/admin/daily', t: 'تقارير المبيعات اليومية', i: '🗂️', admin: true },
   { h: '#/admin/handoffs', t: 'تحويلات المسنجر للمبيعات', i: '↪️', admin: true },
+  { h: '#/admin/designs', t: 'تصاميم الدورات', i: '🎨', admin: true },
   { h: '#/admin/ads', t: 'الحسابات الإعلانية', i: '📣', admin: true },
   { h: '#/admin/reports', t: 'التقارير والأرباح', i: '📊', admin: true },
   { h: '#/admin/expenses', t: 'المصاريف', i: '🧾', admin: true },
@@ -399,6 +400,7 @@ const ROUTES = [
   [/^#\/admin\/reports$/, viewReports, true],
   [/^#\/admin\/expenses$/, viewExpenses, true],
   [/^#\/admin\/ads$/, viewAdAccounts, true],
+  [/^#\/admin\/designs$/, m => viewDesigns(m), true],
   [/^#\/admin\/handed$/, m => viewHanded(m), true],
   [/^#\/admin\/weekly$/, m => viewWeekly(m), true],
   [/^#\/admin\/objections$/, m => viewObjections(m), true],
@@ -4653,6 +4655,90 @@ async function viewObjections(main) {
   $('#obProg').onchange = e => { F.prog = e.target.value; route(); };
   $('#obWho').onchange = e => { F.who = e.target.value; route(); };
   $('#objCopy').onclick = async () => { try { await navigator.clipboard.writeText(report); toast('تم نسخ التقرير'); } catch (e) { prompt('انسخ التقرير:', report); } };
+}
+
+/* ---------------------------------------------------------------------
+   🎨 تصاميم الدورات (للإدارة): لكل دورة في الشهر، علامة صح عند جاهزية البوست والستوري والريلز
+   الدورات التي لها موعد بدء في «جدول الدورات الشهري» تظهر وحدها، وغيرها يُضاف يدويًا
+   --------------------------------------------------------------------- */
+const DZ = { post: { t: 'البوست', i: '🖼️' }, story: { t: 'الستوري', i: '📱' }, reel: { t: 'الريلز', i: '🎬' } };
+const dzMonthAdd = (m, n) => { const [y, mo] = m.split('-').map(Number); const x = y * 12 + mo - 1 + n; return `${Math.floor(x / 12)}-${String(x % 12 + 1).padStart(2, '0')}`; };
+async function viewDesigns(main) {
+  // من منتصف الشهر نفتح على الشهر القادم لأن التصاميم تُجهَّز قبله
+  const now = today(), cur = now.slice(0, 7);
+  const F = JSON.parse(sessionStorage.getItem('dzF') || 'null') || { m: Number(now.slice(8)) >= 15 ? dzMonthAdd(cur, 1) : cur, show: '' };
+  const save = () => sessionStorage.setItem('dzF', JSON.stringify(F));
+  const first = F.m + '-01', next = dzMonthAdd(F.m, 1) + '-01';
+  const [d, c] = await Promise.all([
+    sb.from('course_designs').select('*').eq('month', first).order('created_at'),
+    sb.from('cohorts').select('id,program_id,start_date').gte('start_date', first).lt('start_date', next).neq('status', 'cancelled').order('start_date')
+  ]);
+  const err = d.error || c.error;
+  if (err) throw err;
+  const rows = d.data || [];
+  (c.data || []).forEach(x => {
+    let r = rows.find(y => y.program_id === x.program_id);
+    if (!r) rows.push(r = { id: null, program_id: x.program_id });
+    if (!r.start) r.start = x.start_date;
+  });
+  rows.sort((a, b) => (a.start || '9').localeCompare(b.start || '9'));
+  const kinds = Object.keys(DZ);
+  const nReady = r => kinds.filter(k => r[k + '_ready']).length;
+  const missing = k => rows.filter(r => !r[k + '_ready']).length;
+  const list = rows.filter(r => !F.show || (F.show === 'done' ? nReady(r) === 3 : F.show === 'open' ? nReady(r) < 3 : !r[F.show + '_ready']));
+  const cell = (r, k) => { const ok = !!r[k + '_ready'];
+    return `<button type="button" role="checkbox" aria-checked="${ok}" class="dz-st ${ok ? 'ok' : ''}" data-dzt="${r.program_id}|${k}"><span class="dz-c">${ok ? '✓' : ''}</span>${ok ? 'جاهز' : 'غير جاهز'}</button>`; };
+  main.innerHTML = `<div class="head"><h1>🎨 تصاميم الدورات</h1><button class="btn primary" id="dzAdd">+ إضافة دورة</button></div>
+    <p class="muted">لكل دورة تُطرح في الشهر: اضغط على الخانة لتضع علامة صح عندما يجهز البوست أو الستوري أو الريلز، واضغط مرة ثانية لإزالتها. الدورات التي لها تاريخ بدء في «جدول الدورات الشهري» تظهر هنا وحدها.</p>
+    <div class="filters dz-bar"><button class="btn" id="dzPrev">الشهر السابق</button><input type="month" id="dzM" value="${esc(F.m)}"><button class="btn" id="dzNext">الشهر التالي</button>
+      <select id="dzS">${opts({ open: 'الناقصة فقط', done: 'المكتملة فقط', post: 'ينقصها البوست', story: 'ينقصها الستوري', reel: 'ينقصها الريلز' }, F.show, 'كل الدورات')}</select></div>
+    <div class="grid k4" style="margin-bottom:12px">
+      <div class="kpi green"><div class="n">${rows.filter(r => nReady(r) === 3).length} من ${rows.length}</div><div class="l">دورات مكتملة التصاميم</div></div>
+      ${kinds.map(k => `<div class="kpi ${missing(k) ? 'orange' : 'green'}"><div class="n">${missing(k)}</div><div class="l">${DZ[k].i} ينقصها ${DZ[k].t}</div></div>`).join('')}</div>
+    ${rows.length ? table([
+      { t: 'الدورة', f: r => `<b>${esc(progName(r.program_id))}</b><br><span class="muted">${r.start ? 'تبدأ ' + esc(r.start) : 'أُضيفت يدويًا'}</span>${r.notes ? `<br><span class="muted">📝 ${esc(r.notes)}</span>` : ''}` },
+      ...kinds.map(k => ({ t: DZ[k].i + ' ' + DZ[k].t, f: r => cell(r, k) })),
+      { t: 'الاكتمال', f: r => `<span class="badge ${nReady(r) === 3 ? 'b-ok' : 'b-orange'}">${nReady(r)} من 3</span>` },
+      { t: '', f: r => `<button class="btn sm" data-dzn="${r.program_id}">📝 ملاحظة</button>${r.id && !r.start ? ` <button class="btn sm danger" data-dzd="${r.program_id}">حذف</button>` : ''}` }
+    ], list) : '<div class="table-wrap"><div class="empty">لا توجد دورات لهذا الشهر بعد. اضغط «+ إضافة دورة».</div></div>'}`;
+
+  const by = id => rows.find(r => r.program_id === id);
+  const split = v => { const [id, k] = v.split('|'); return [by(id), k]; };
+  // الدورة القادمة من الجدول ليس لها سطر بعد، فننشئه عند أول تعديل
+  const patch = async (r, upd) => {
+    const { data, error } = await sb.from('course_designs').upsert({ month: first, program_id: r.program_id, ...upd }, { onConflict: 'month,program_id' }).select('id').single();
+    if (fail(error)) return false;
+    r.id = data.id; Object.assign(r, upd);
+    return true;
+  };
+  const go = m => { if (/^\d{4}-\d{2}$/.test(m)) { F.m = m; save(); route(); } };
+  $('#dzPrev').onclick = () => go(dzMonthAdd(F.m, -1));
+  $('#dzNext').onclick = () => go(dzMonthAdd(F.m, 1));
+  $('#dzM').onchange = e => go(e.target.value);
+  $('#dzS').onchange = e => { F.show = e.target.value; save(); route(); };
+  $('#dzAdd').onclick = () => progPicker(modal('إضافة دورة إلى تصاميم شهر ' + F.m, `
+    <label class="full">الدورة / الدبلوم *<select name="program_id" required>${programOpts(null, '— اختر الدورة —')}</select></label>
+    <label class="full">ملاحظة<textarea name="notes" placeholder="مثال: نركز في الإعلان على الشهادة"></textarea></label>`,
+  async f => {
+    if (by(f.program_id)) { toast('هذه الدورة موجودة في هذا الشهر', true); return false; }
+    if (!(await patch({ program_id: f.program_id }, { notes: f.notes }))) return false;
+    toast('تمت إضافة الدورة'); route();
+  }, 'إضافة'));
+  $$('[data-dzt]', main).forEach(b => b.onclick = async () => {
+    const [r, k] = split(b.dataset.dzt);
+    b.disabled = true;
+    if (await patch(r, { [k + '_ready']: !r[k + '_ready'] })) route(); else b.disabled = false;
+  });
+  $$('[data-dzn]', main).forEach(b => b.onclick = () => {
+    const r = by(b.dataset.dzn);
+    modal('ملاحظة — ' + progName(r.program_id), `<label class="full">الملاحظة<textarea name="notes">${esc(r.notes || '')}</textarea></label>`,
+      async f => { if (!(await patch(r, { notes: f.notes }))) return false; toast('تم الحفظ'); route(); });
+  });
+  $$('[data-dzd]', main).forEach(b => b.onclick = async () => {
+    const r = by(b.dataset.dzd);
+    if (!confirm(`حذف «${progName(r.program_id)}» من تصاميم هذا الشهر؟`)) return;
+    if (!fail((await sb.from('course_designs').delete().eq('id', r.id)).error)) { toast('تم الحذف'); route(); }
+  });
 }
 
 /* ---------------------------------------------------------------------
