@@ -11,7 +11,7 @@ begin
   n := regexp_replace(translate(lower(p_name), 'أإآةى', 'اااهي'), '\s+', ' ', 'g');
   select id into v_id from public.programs
    where regexp_replace(translate(lower(name_ar), 'أإآةى', 'اااهي'), '\s+', ' ', 'g') = n limit 1;
-  if v_id is not null then return v_id; end if;
+  if v_id is not null then update public.programs set active = true where id = v_id and not active; return v_id; end if;
   insert into public.programs (name_ar, department, kind, active) values (p_name, p_department, p_kind, true) returning id into v_id;
   return v_id;
 end $$;

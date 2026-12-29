@@ -158,49 +158,66 @@ function progPicker(form) {
   sel.parentNode.insertBefore(box, sel);
   const q = $('.ppq', box);
   q.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+  const hint = document.createElement('div');
+  hint.className = 'muted'; hint.style.margin = '4px 0'; hint.hidden = true;
+  sel.parentNode.insertBefore(hint, sel.nextSibling);
+  const stop = new Set(['دبلوم', 'دوره', 'ورشه', 'مصغر', 'ميني', 'mini', 'في', 'من', 'و', 'ال', 'عن']);
+  const words = t => norm(t).replace(/[^\p{L}\p{N}\s]/gu, ' ').split(' ').map(w => w.replace(/^(وال|بال|لل|ال|و)(?=..)/, '')).filter(w => w.length > 1);
+  const canAdd = isAdmin() || canBrochure() || canVerify();
+  let pane = null;
   q.oninput = () => {
-    const v = norm(q.value); let first = null;
-    $$('option', sel).forEach(o => {
-      if (!o.value) return;
-      const hit = !v || norm(o.textContent).includes(v);
-      o.hidden = !hit; if (hit && !first) first = o;
-    });
+    const v = norm(q.value); const ws = words(q.value).filter(w => !stop.has(w));
+    // كل كلمة مهمة يجب أن تظهر في الاسم (بأي ترتيب)، فإن لم يطابق شيء نعرض الأقرب (نصف الكلمات على الأقل)
+    const score = o => { const nw = norm(o.textContent); return ws.filter(w => nw.includes(w)).length; };
+    const opts2 = $$('option', sel).filter(o => o.value);
+    let need = ws.length, near = false;
+    if (v && ws.length && !opts2.some(o => norm(o.textContent).includes(v) || score(o) >= need)) { need = Math.max(1, Math.ceil(ws.length / 2)); near = true; }
+    let first = null, n = 0;
+    const exact = v && opts2.some(o => norm(o.textContent).includes(v));
+    if (v && !exact && ws.length) near = true;
+    opts2.forEach(o => { const hit = !v || norm(o.textContent).includes(v) || (ws.length > 0 && score(o) >= need); o.hidden = !hit; if (hit) { n++; if (!first) first = o; } });
     $$('optgroup', sel).forEach(g => { g.hidden = ![...g.children].some(o => !o.hidden); });
     const cur = sel.selectedOptions[0];
-    if (v && first && (!cur || !cur.value || cur.hidden)) sel.value = first.value;
+    if (v && first && !near && (!cur || !cur.value || cur.hidden)) sel.value = first.value;
+    if (v && (near || !first) && cur && cur.hidden) sel.value = '';
+    hint.hidden = !v;
+    const addTxt = !canAdd ? ' اطلب من الإدارة إضافته.' : first ? ' وإن لم يكن بينها، احفظه جديدًا من المربع تحت (كتبت لك الاسم).' : ' احفظه جديدًا من المربع تحت (كتبت لك الاسم).';
+    hint.innerHTML = !v ? '' : !first ? `<b style="color:#dc2626">لا يوجد برنامج بهذا الاسم.</b>${addTxt}` : near ? `<b style="color:#d97706">لا يوجد اسم مطابق تمامًا.</b> في القائمة ${n} أسماء قريبة، افتحها واختر منها.${addTxt}` : `وجدت ${n} برنامج. تأكد من الاختيار في القائمة.`;
+    if (v && (near || !first) && canAdd && pane) { pane.hidden = false; $('.ppn', pane).value = q.value.trim(); $('.ppk', pane).value = /دبلوم/.test(v) ? 'diploma' : /ورشه/.test(v) ? 'workshop' : 'course'; }
+    else if (pane && (!v || exact)) pane.hidden = true;
   };
-  if (!isAdmin()) return;
+  if (!canAdd) return;
   const add = document.createElement('div');
   add.innerHTML = `<button type="button" class="btn sm ppbtn" style="margin-top:6px">➕ إضافة دورة أو دبلوم جديد</button>
     <div class="ppnew" hidden style="margin-top:8px;padding:10px;border:1px dashed #cbd5e1;border-radius:8px">
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <select class="ppk">${opts(L.kind, 'course')}</select>
         <input class="ppn" placeholder="الاسم الرسمي بالعربية" style="flex:1;min-width:220px">
-        <input class="ppd" placeholder="القسم" list="ppdepts" style="width:160px">
+        <input class="ppd" placeholder="القسم (اختياري)" list="ppdepts" style="width:160px">
         <datalist id="ppdepts">${[...new Set(S.programs.map(x => x.department))].map(d => `<option value="${esc(d)}">`).join('')}</datalist>
         <button type="button" class="btn sm primary ppsave">حفظ البرنامج</button>
       </div>
       <div class="muted" style="margin-top:4px">يُضاف إلى صفحة «البرامج» أيضًا، ويمكنك إكمال بياناته (السعر، الساعات، الشهادة) من هناك.</div>
     </div>`;
-  sel.parentNode.insertBefore(add, sel.nextSibling);
-  const pane = $('.ppnew', add);
+  hint.after(add);
+  pane = $('.ppnew', add);
   $('.ppbtn', add).onclick = () => { pane.hidden = !pane.hidden; if (!pane.hidden) { $('.ppn', pane).value = q.value; $('.ppn', pane).focus(); } };
   $$('input', pane).forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('.ppsave', pane).click(); } }));
   $('.ppsave', pane).onclick = async () => {
     const name_ar = $('.ppn', pane).value.trim(), department = $('.ppd', pane).value.trim(), kind = $('.ppk', pane).value;
     if (!name_ar) return toast('اكتب اسم البرنامج');
-    if (!department) return toast('اكتب القسم');
-    const dup = S.programs.find(x => norm(x.name_ar) === norm(name_ar));
+    const dup = S.programs.find(x => x.active && norm(x.name_ar) === norm(name_ar));
     let id = dup && dup.id;
     if (!dup) {
-      const { data, error } = await sb.from('programs').insert({ name_ar, department, kind, active: true }).select('id').single();
+      const { data, error } = await sb.rpc('add_program', { p_name: name_ar, p_department: department || 'عام', p_kind: kind });
       if (fail(error)) return;
-      id = data.id;
+      id = data;
       await loadShared();
       toast('تمت إضافة «' + name_ar + '» إلى البرامج');
     } else toast('البرنامج موجود مسبقًا، تم اختياره');
     sel.innerHTML = programOpts(id, emptyTxt);
-    q.value = ''; pane.hidden = true;
+    sel.value = id;
+    q.value = ''; pane.hidden = true; hint.hidden = false; hint.innerHTML = `✅ تم اختيار «${esc(name_ar)}»`;
   };
 }
 
