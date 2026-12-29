@@ -3555,7 +3555,7 @@ async function viewBrochures(main) {
 
 async function viewPrograms(main) {
   const F = JSON.parse(sessionStorage.getItem('progFilters') || '{"active":"1"}');
-  main.innerHTML = `<div class="head"><h1>البرامج (${S.programs.length})</h1>${isAdmin() ? '<button class="btn primary" id="add">+ برنامج</button>' : ''}</div>
+  main.innerHTML = `<div class="head"><h1>البرامج (${S.programs.length})</h1>${canVerify() ? '<button class="btn primary" id="add">+ برنامج</button>' : ''}</div>
     <div class="filters"><input id="q" placeholder="بحث بالاسم" value="${esc(F.q)}">
       <select id="fk">${opts(L.kind, F.kind, 'كل الأنواع')}</select>
       <select id="fd"><option value="">كل الأقسام</option>${[...new Set(S.programs.map(p => p.department))].map(d => `<option ${d === F.dept ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select>
