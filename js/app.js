@@ -626,7 +626,7 @@ async function leadForm(lead = {}, after) {
     <label>المصدر<select name="source">${opts(L.source, lead.source || 'facebook')}</select></label>
     <label>الحساب الإعلاني<select name="ad_account_id">${adOpts(lead.ad_account_id)}</select></label>
     <label>الحملة / الإعلان<input name="campaign" value="${esc(lead.campaign)}"></label>
-    <label>البائع المسؤول<select name="owner_id" ${!isNew && !isAdmin() ? 'disabled' : ''}>${staffOpts(lead.owner_id || S.me.id)}</select></label>
+    <label>البائع المسؤول<select name="owner_id" ${!isNew && !canVerify() ? 'disabled' : ''}>${staffOpts(lead.owner_id || S.me.id)}</select></label>
     ${isNew ? `<label>حوّله مباشرة إلى بائع؟<select name="handoff_to"><option value="">لا، سأتابعه بنفسي</option>${S.staff.filter(p => p.active && (p.role === 'sales' || p.id === handoffTarget()) && p.id !== S.me.id).map(p => `<option value="${p.id}">نعم، إلى ${esc(p.full_name)}</option>`).join('')}</select></label>
     <label class="full">ماذا قال الطالب في المسنجر؟ (للتحويل)<input name="handoff_note" placeholder="يسأل عن السعر، يفضّل الاتصال مساءً…"></label>` : ''}
     <label>الحالة<select name="status">${opts(L.status, lead.status || 'new')}</select></label>
@@ -636,7 +636,7 @@ async function leadForm(lead = {}, after) {
     <label class="full">تفاصيل الاعتراض<input name="objection_details" value="${esc(lead.objection_details)}"></label>
     <label class="full">ملاحظات<textarea name="notes">${esc(lead.notes)}</textarea></label>`,
   async f => {
-    if (!isNew && !isAdmin()) delete f.owner_id;
+    if (!isNew && !canVerify()) delete f.owner_id;
     if (isNew) {
       const hto = f.handoff_to; delete f.handoff_to;
       if (hto) { f.referred_by = S.me.id; f.owner_id = hto; f.handed_at = new Date().toISOString(); }
@@ -738,7 +738,7 @@ async function viewLead(main, id) {
       <button class="btn" id="edit">تعديل</button>
       ${CLOSED.includes(lead.status) || !handoffTarget() ? '' : `<button class="btn orange" id="handoff">↪️ تحويل لـ${esc(handoffName())}</button>`}
       <button class="btn green" id="enroll">تسجيل في برنامج</button>
-      ${isAdmin() ? '<button class="btn danger" id="del">حذف</button>' : ''}</div></div>
+      ${canVerify() ? '<button class="btn danger" id="del">حذف</button>' : ''}</div></div>
   <div class="grid c2">
     <div class="card"><dl class="dl">
       <dt>الهاتف</dt><dd dir="ltr" style="text-align:right">${esc(lead.phone)}</dd>
@@ -793,7 +793,7 @@ async function viewLead(main, id) {
     if (!confirm('حذف الطالب وكل متابعاته نهائيًا؟')) return;
     const { error, count } = await sb.from('leads').delete({ count: 'exact' }).eq('id', id);
     if (fail(error)) return;
-    if (!count) return toast('الحذف مسموح للإدارة فقط', true);
+    if (!count) return toast('لم يُحذف: الحذف للإدارة وبراءة فقط', true);
     toast('تم الحذف'); location.hash = '#/leads';
   };
   $('#fuForm').addEventListener('submit', async e => {
@@ -915,7 +915,7 @@ async function viewEnrollments(main) {
       if (!confirm(`حذف تسجيل «${r.lead.full_name}» (${r.invoice_no}) مع أقساطه ودفعاته نهائيًا؟ لا يمكن التراجع.`)) return;
       const { error, count } = await sb.from('enrollments').delete({ count: 'exact' }).eq('id', r.enrollment_id);
       if (fail(error)) return;
-      if (!count) return toast('الحذف مسموح للإدارة فقط', true);
+      if (!count) return toast('لم يُحذف: الحذف للإدارة وبراءة فقط', true);
       toast('تم حذف التسجيل'); load();
     });
   };
@@ -1042,7 +1042,7 @@ async function viewEnrollment(main, id) {
     if (!confirm('حذف التسجيل مع أقساطه ودفعاته نهائيًا؟')) return;
     const { error, count } = await sb.from('enrollments').delete({ count: 'exact' }).eq('id', id);
     if (fail(error)) return;
-    if (!count) return toast('الحذف مسموح للإدارة فقط', true);
+    if (!count) return toast('لم يُحذف: الحذف للإدارة وبراءة فقط', true);
     toast('تم الحذف'); location.hash = '#/enrollments';
   };
 }
@@ -3285,7 +3285,7 @@ async function viewSchedule(main) {
       { t: 'المدرب', f: c => esc(c.trainer_name || '—') },
       { t: 'الحالة', f: c => badge(L.cohort, c.status) },
       { t: 'الطلاب', num: true, f: c => (sm[c.id] || {}).enrolled || 0 },
-      { t: '', f: c => (can ? `<button class="btn sm" data-ed="${c.id}">تعديل</button>` : '') + (isAdmin() ? ` <button class="btn sm danger" data-dc="${c.id}">🗑️ حذف</button>` : '') }
+      { t: '', f: c => (can ? `<button class="btn sm" data-ed="${c.id}">تعديل</button>` : '') + (canVerify() ? ` <button class="btn sm danger" data-dc="${c.id}">🗑️ حذف</button>` : '') }
     ], rows)}`;
   const nrm = t => String(t || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim();
   let allC = null;
@@ -3488,13 +3488,23 @@ function programForm(p = {}) {
     <label class="full">جهة الشهادة<select name="cert_body">${opts(L.cert, p.cert_body || 'osia')}</select></label>
     <label class="full">أسماء أخرى للبرنامج (افصل بينها بـ ؛)<input name="aliases" value="${esc(p.aliases)}"></label>
     <label class="chk"><input type="checkbox" name="active" ${p.active !== false ? 'checked' : ''}> نشط ويظهر في القوائم</label>
-    <label class="full">ملاحظات<textarea name="notes">${esc(p.notes)}</textarea></label>`,
+    <label class="full">ملاحظات<textarea name="notes">${esc(p.notes)}</textarea></label>
+    ${p.id && canVerify() ? `<div class="full" style="margin-top:6px"><button type="button" class="btn sm danger" id="progDel">🗑️ حذف البرنامج</button> <span class="muted">إن كان مرتبطًا بطلاب أو دورات أو كتيّب فلن يُحذف، والأفضل إزالة علامة «نشط» لإخفائه.</span></div>` : ''}`,
   async f => {
     if (f.list_price_usd !== null) f.list_price_usd = Number(f.list_price_usd);
     const { error } = p.id ? await sb.from('programs').update(f).eq('id', p.id) : await sb.from('programs').insert(f);
     if (fail(error)) return false;
     await loadShared(); toast('تم الحفظ'); route();
   });
+  const del = $('#progDel');
+  if (del) del.onclick = async () => {
+    if (!confirm('حذف «' + p.name_ar + '» نهائيًا؟')) return;
+    const { data, error } = await sb.rpc('delete_program', { p_id: p.id });
+    if (fail(error)) return;
+    if (String(data).startsWith('linked:')) return alert('لا يمكن حذف «' + p.name_ar + '» لأنه مرتبط بـ:' + String(data).slice(7) + '\n\nحتى لا تضيع هذه البيانات، أزل علامة «نشط» بدل الحذف، فيختفي من القوائم.');
+    document.querySelector('.modal-bg, .modal')?.remove();
+    await loadShared(); toast('تم حذف البرنامج'); route();
+  };
 }
 
 /* كتيبات الدورات: ملف لكل برنامج في Supabase Storage (حاوية brochures الخاصة) */
@@ -3617,7 +3627,7 @@ async function viewPrograms(main) {
       { t: 'الساعات', f: r => esc(r.hours || '—') },
       { t: 'السعر الأصلي', num: true, f: r => money(r.list_price_usd) },
       { t: 'الحالة', f: r => r.active ? '<span class="badge b-ok">نشط</span>' : '<span class="badge">سابق</span>' },
-      { t: '', f: r => isAdmin() ? `<button class="btn sm" data-edit="${r.id}">تعديل</button>` : '' }
+      { t: '', f: r => canVerify() ? `<button class="btn sm" data-edit="${r.id}">تعديل</button>` : '' }
     ], rows);
     $$('[data-edit]', main).forEach(b => b.onclick = () => programForm(S.programs.find(p => p.id === b.dataset.edit)));
   };
@@ -4071,7 +4081,7 @@ async function viewConsultAccount(main, id) {
   const phoneDigits = String(a.phone || '').replace(/[^\d]/g, '');
   const scoreSel = (name, max, v) => `<select data-score="${name}">${Array.from({ length: max + 1 }, (_, i) => `<option ${i === v ? 'selected' : ''}>${i}</option>`).join('')}</select>`;
   main.innerHTML = `<div class="head"><h1>${esc(a.name)} ${badge(CS.status, a.status)} ${csGrade(a.grade)}</h1>
-    <div class="actions"><a class="btn" href="#/consult">← المؤسسات</a><button class="btn" id="edit">تعديل</button>${isAdmin() ? '<button class="btn danger" id="del">حذف</button>' : ''}</div></div>
+    <div class="actions"><a class="btn" href="#/consult">← المؤسسات</a><button class="btn" id="edit">تعديل</button>${canVerify() ? '<button class="btn danger" id="del">حذف</button>' : ''}</div></div>
     ${dnc ? '<div class="warn"><b>لا يريد التواصل.</b> احترم الطلب: لا رسائل ولا اتصالات.</div>' : ''}
   <div class="grid c2">
     <div class="card"><dl class="dl">
