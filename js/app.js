@@ -3285,7 +3285,7 @@ async function viewSchedule(main) {
       { t: 'المدرب', f: c => esc(c.trainer_name || '—') },
       { t: 'الحالة', f: c => badge(L.cohort, c.status) },
       { t: 'الطلاب', num: true, f: c => (sm[c.id] || {}).enrolled || 0 },
-      { t: '', f: c => can ? `<button class="btn sm" data-ed="${c.id}">تعديل</button>` : '' }
+      { t: '', f: c => (can ? `<button class="btn sm" data-ed="${c.id}">تعديل</button>` : '') + (isAdmin() ? ` <button class="btn sm danger" data-dc="${c.id}">🗑️ حذف</button>` : '') }
     ], rows)}`;
   const nrm = t => String(t || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim();
   let allC = null;
@@ -3324,6 +3324,31 @@ async function viewSchedule(main) {
   $('#mNext').onclick = () => go(nextM.slice(0, 7));
   if ($('#add')) $('#add').onclick = () => cohortForm({ start_date: m1 > today() ? m1 : today(), status: 'scheduled' });
   $$('[data-ed]', main).forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); cohortForm(rows.find(c => c.id === b.dataset.ed)); });
+  $$('[data-dc]', main).forEach(b => b.onclick = async e => {
+    e.preventDefault(); e.stopPropagation(); b.disabled = true;
+    if (await cohortDelete(rows.find(c => c.id === b.dataset.dc))) route(); else b.disabled = false;
+  });
+}
+// حذف دورة من الجدول (البرنامج نفسه يبقى). المرتبطة بطلاب أو مصاريف لا تُحذف، بل تُخفى بحالة «أُلغيت» حتى لا يضيع سجلها
+async function cohortDelete(c) {
+  const name = `«${progName(c.program_id)}»${c.title ? ` (${c.title})` : ''}${c.start_date ? ` التي تبدأ ${c.start_date}` : ''}`;
+  const cnt = await Promise.all(['enrollments', 'leads', 'expenses'].map(t => sb.from(t).select('id', { count: 'exact', head: true }).eq('cohort_id', c.id)));
+  const bad = cnt.find(x => x.error);
+  if (bad) { fail(bad.error); return false; }
+  const linked = ['تسجيل', 'طالب مهتم', 'مصروف'].map((t, i) => cnt[i].count ? `• ${t}: ${cnt[i].count}` : '').filter(Boolean);
+  if (linked.length) {
+    if (!confirm(`لا يمكن حذف ${name} نهائيًا لأنها مرتبطة بـ:\n${linked.join('\n')}\n\nهل تريد إخفاءها من الجدول؟ ستصبح حالتها «أُلغيت»، وتبقى بيانات الطلاب والدفعات كما هي.`)) return false;
+    const { error } = await sb.from('cohorts').update({ status: 'cancelled' }).eq('id', c.id);
+    if (fail(error)) return false;
+    toast('أُخفيت الدورة من الجدول');
+    return true;
+  }
+  if (!confirm(`حذف ${name} من الجدول نهائيًا، بكل جلساتها في كل الأشهر؟\nالبرنامج نفسه يبقى في صفحة «البرامج».`)) return false;
+  const { data, error } = await sb.from('cohorts').delete().eq('id', c.id).select('id');
+  if (fail(error)) return false;
+  if (!(data || []).length) { toast('لم تُحذف الدورة. الحذف متاح للإدارة فقط.', true); return false; }
+  toast('تم الحذف');
+  return true;
 }
 
 async function viewCohorts(main) {
