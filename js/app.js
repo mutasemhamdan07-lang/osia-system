@@ -3617,7 +3617,7 @@ async function viewPrograms(main) {
       { t: 'الساعات', f: r => esc(r.hours || '—') },
       { t: 'السعر الأصلي', num: true, f: r => money(r.list_price_usd) },
       { t: 'الحالة', f: r => r.active ? '<span class="badge b-ok">نشط</span>' : '<span class="badge">سابق</span>' },
-      { t: '', f: r => isAdmin() ? `<button class="btn sm" data-edit="${r.id}">تعديل</button>` : '' }
+      { t: '', f: r => canVerify() ? `<button class="btn sm" data-edit="${r.id}">تعديل</button>` : '' }
     ], rows);
     $$('[data-edit]', main).forEach(b => b.onclick = () => programForm(S.programs.find(p => p.id === b.dataset.edit)));
   };
