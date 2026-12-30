@@ -146,13 +146,17 @@ function modal(title, bodyHtml, onSubmit, submitLabel = 'حفظ') {
   return form;
 }
 
+// أدوات البحث بالعربية: توحيد الحروف، وتقسيم النص إلى كلمات بلا «ال» التعريف
+const norm = t => String(t || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim();
+const stopWords = new Set(['دبلوم', 'دوره', 'ورشه', 'مصغر', 'ميني', 'mini', 'في', 'من', 'و', 'ال', 'عن']);
+const words = t => norm(t).replace(/[^\p{L}\p{N}\s]/gu, ' ').split(' ').map(w => w.replace(/^(وال|بال|لل|ال|و)(?=..)/, '')).filter(Boolean);
+
 /* قائمة برامج قابلة للبحث + زر «إضافة دورة/دبلوم» يحفظ في جدول البرامج نفسه
    (فيظهر البرنامج الجديد في صفحة البرامج وفي كل القوائم) */
 function progPicker(form) {
   const sel = $('select[name=program_id]', form);
   if (!sel) return;
   const emptyTxt = sel.options[0] ? sel.options[0].textContent : '';
-  const norm = t => String(t || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim();
   const box = document.createElement('div');
   box.innerHTML = `<input type="search" class="ppq" placeholder="🔍 ابحث عن دورة أو دبلوم" style="margin-bottom:6px">`;
   sel.parentNode.insertBefore(box, sel);
@@ -161,12 +165,10 @@ function progPicker(form) {
   const hint = document.createElement('div');
   hint.className = 'muted'; hint.style.margin = '4px 0'; hint.hidden = true;
   sel.parentNode.insertBefore(hint, sel.nextSibling);
-  const stop = new Set(['دبلوم', 'دوره', 'ورشه', 'مصغر', 'ميني', 'mini', 'في', 'من', 'و', 'ال', 'عن']);
-  const words = t => norm(t).replace(/[^\p{L}\p{N}\s]/gu, ' ').split(' ').map(w => w.replace(/^(وال|بال|لل|ال|و)(?=..)/, '')).filter(w => w.length > 1);
   const canAdd = isAdmin() || canBrochure() || canVerify();
   let pane = null;
   q.oninput = () => {
-    const v = norm(q.value); const ws = words(q.value).filter(w => !stop.has(w));
+    const v = norm(q.value); const ws = words(q.value).filter(w => w.length > 1 && !stopWords.has(w));
     // كل كلمة مهمة يجب أن تظهر في الاسم (بأي ترتيب)، فإن لم يطابق شيء نعرض الأقرب (نصف الكلمات على الأقل)
     const score = o => { const nw = norm(o.textContent); return ws.filter(w => nw.includes(w)).length; };
     const opts2 = $$('option', sel).filter(o => o.value);
@@ -1321,7 +1323,7 @@ async function viewAdAccounts(main) {
     return `<span class="badge ${cls}">${d < 1 ? 'أقل من يوم' : Math.floor(d) + ' يوم'}</span>`;
   };
   main.innerHTML = `<div class="head"><h1>الحسابات الإعلانية (${rows.length})</h1><button class="btn primary" id="add">+ حساب إعلاني</button></div>
-    <div class="filters"><input id="adq" type="search" placeholder="🔍 ابحث باسم الحساب أو الدورة أو الدبلوم" style="min-width:360px;font-size:16px"> <span class="muted" id="adn"></span></div>
+    <div class="filters"><input id="adq" type="search" placeholder="🔍 اكتب اسم الحساب الإعلاني أو اسم الدورة" style="min-width:360px;font-size:16px"> <span class="muted" id="adn"></span></div>
     <div class="grid k4" style="margin-bottom:12px">
       <div class="kpi ${sum(rows, 'debt') > 0 ? 'red' : 'green'}"><div class="n">${money(sum(rows, 'debt'))}</div><div class="l">مجموع ما يطلبه فيسبوك من كل الحسابات</div></div>
       <div class="kpi"><div class="n">${rows.filter(r => Number(r.debt) > 0).length}</div><div class="l">حسابات عليها مبلغ مطلوب</div></div>
@@ -1486,16 +1488,29 @@ async function viewAdAccounts(main) {
     ], out) : '<div class="empty">لا يوجد بعد طلاب مربوطون بحساب إعلاني في هذه الفترة. استخدم روابط التتبع، أو اختر الحساب الإعلاني في ملف الطالب وفي التقرير اليومي.</div>';
   })().catch(err => { console.error(err); $('#srcBody').innerHTML = `<div class="warn">${esc(err.message)}</div>`; });
 
-  const norm = t => String(t || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim();
   const adq = $('#adq');
+  const progText = r => { const p = S.programs.find(x => x.id === r.program_id); return p ? p.name_ar + ' ' + (p.name_en || '') : ''; };
+  // عدد كلمات البحث الموجودة في النص بأي ترتيب. الأرقام والرموز القصيرة تُطابق ككلمة كاملة (2 لا تطابق 25)
+  const hits = (text, ws) => { const t = norm(text), tw = words(text); return ws.filter(w => w.length < 3 ? tw.includes(w) : t.includes(w)).length; };
   adq.oninput = () => {
-    const q = norm(adq.value); let n = 0;
-    $$('tbody tr', main.querySelector('.table-wrap')).forEach((tr, i) => {
-      const r = rows[i];
-      const hit = !q || norm(r.name + ' ' + (r.program_id ? progName(r.program_id) : '') + ' ' + (r.notes || '') + ' ' + (r.card_last4 || '')).includes(q);
-      tr.style.display = hit ? '' : 'none'; if (hit) n++;
-    });
-    $('#adn').textContent = q ? `${n} من ${rows.length}` : '';
+    const q = norm(adq.value), all = words(adq.value), key = all.filter(w => !stopWords.has(w)), ws = key.length ? key : all;
+    const match = (text, need) => norm(text).includes(q) || (ws.length > 0 && hits(text, ws) >= need);
+    const whole = r => [r.name, progText(r), r.notes, r.card_last4].filter(Boolean).join(' ');
+    let show = rows, near = false;
+    if (q) {
+      show = rows.filter(r => match(whole(r), ws.length));
+      // لا تطابق كامل: نعرض أقرب الدورات (نصف الكلمات على الأقل)
+      if (!show.length && ws.length > 1) { show = rows.filter(r => match(progText(r), Math.ceil(ws.length / 2))); near = show.length > 0; }
+    }
+    const set = new Set(show);
+    $$('tbody tr', main.querySelector('.table-wrap')).forEach((tr, i) => { tr.style.display = set.has(rows[i]) ? '' : 'none'; });
+    const byProg = q && !near ? show.filter(r => match(progText(r), ws.length)) : [];
+    const names = a => a.map(r => `<b dir="ltr">${esc(r.name)}</b>${r.active ? '' : ' (متوقف)'}`).join('، ');
+    $('#adn').innerHTML = !q ? ''
+      : !show.length ? '<b style="color:#dc2626">لا يوجد حساب إعلاني مسجّل عليه هذا الاسم.</b>'
+      : near ? `لا يوجد اسم مطابق تمامًا. الأقرب: ${names(show)}`
+      : byProg.length ? `📣 الدورة مسجّلة على: ${names(byProg)}`
+      : `${show.length} من ${rows.length}`;
   };
   adq.focus();
   $('#add').onclick = () => progPicker(modal('حساب إعلاني جديد', `
