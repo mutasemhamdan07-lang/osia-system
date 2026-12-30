@@ -3488,13 +3488,23 @@ function programForm(p = {}) {
     <label class="full">جهة الشهادة<select name="cert_body">${opts(L.cert, p.cert_body || 'osia')}</select></label>
     <label class="full">أسماء أخرى للبرنامج (افصل بينها بـ ؛)<input name="aliases" value="${esc(p.aliases)}"></label>
     <label class="chk"><input type="checkbox" name="active" ${p.active !== false ? 'checked' : ''}> نشط ويظهر في القوائم</label>
-    <label class="full">ملاحظات<textarea name="notes">${esc(p.notes)}</textarea></label>`,
+    <label class="full">ملاحظات<textarea name="notes">${esc(p.notes)}</textarea></label>
+    ${p.id && canVerify() ? `<div class="full" style="margin-top:6px"><button type="button" class="btn sm danger" id="progDel">🗑️ حذف البرنامج</button> <span class="muted">إن كان مرتبطًا بطلاب أو دورات أو كتيّب فلن يُحذف، والأفضل إزالة علامة «نشط» لإخفائه.</span></div>` : ''}`,
   async f => {
     if (f.list_price_usd !== null) f.list_price_usd = Number(f.list_price_usd);
     const { error } = p.id ? await sb.from('programs').update(f).eq('id', p.id) : await sb.from('programs').insert(f);
     if (fail(error)) return false;
     await loadShared(); toast('تم الحفظ'); route();
   });
+  const del = $('#progDel');
+  if (del) del.onclick = async () => {
+    if (!confirm('حذف «' + p.name_ar + '» نهائيًا؟')) return;
+    const { data, error } = await sb.rpc('delete_program', { p_id: p.id });
+    if (fail(error)) return;
+    if (String(data).startsWith('linked:')) return alert('لا يمكن حذف «' + p.name_ar + '» لأنه مرتبط بـ:' + String(data).slice(7) + '\n\nحتى لا تضيع هذه البيانات، أزل علامة «نشط» بدل الحذف، فيختفي من القوائم.');
+    document.querySelector('.modal-bg, .modal')?.remove();
+    await loadShared(); toast('تم حذف البرنامج'); route();
+  };
 }
 
 /* كتيبات الدورات: ملف لكل برنامج في Supabase Storage (حاوية brochures الخاصة) */
