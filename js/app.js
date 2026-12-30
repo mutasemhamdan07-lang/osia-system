@@ -3062,24 +3062,49 @@ async function viewPayroll(main) {
 /* --------- مستحقات المدربين --------- */
 async function viewTrainerDues(main) {
   const F = S.trF2 || (S.trF2 = { show: 'open' });
-  const [{ data: cs, error }, { data: accs }, { data: al }, { data: ex }] = await Promise.all([
+  const [{ data: cs, error }, { data: accs }, { data: al }, { data: ex }, { data: pays, error: payErr }] = await Promise.all([
     sb.from('cohorts').select('*').not('trainer_name', 'is', null).neq('status', 'cancelled').order('start_date', { ascending: false }),
     sb.from('money_accounts').select('*').order('created_at'),
     sb.from('fund_allocations').select('amount_usd').eq('fund_key', 'trainers'),
-    sb.from('expenses').select('amount').eq('fund_key', 'trainers')
+    sb.from('expenses').select('amount').eq('fund_key', 'trainers'),
+    sb.from('cohort_trainer_pay').select('*')
   ]);
-  if (error) { main.innerHTML = `<div class="warn">${esc(error.message)}</div>`; return; }
+  if (error || payErr) { main.innerHTML = `<div class="warn">${esc((error || payErr).message)}</div>`; return; }
   const t0 = today();
-  const due = c => c.end_date ? addDays(c.end_date, 7) : null;
-  const owed = c => jod((Number(c.trainer_day_rate) || 0) * (Number(c.training_days) || 0));
-  const st = c => c.trainer_paid ? ['b-ok', 'مدفوع'] : !c.end_date ? ['b-new', 'لا يوجد تاريخ نهاية'] : due(c) < t0 ? ['b-bad', 'متأخر'] : due(c) <= addDays(t0, 7) ? ['b-orange', 'مستحق هذا الأسبوع'] : ['b-contacted', 'قادم'];
-  const list = (cs || []).filter(c => F.show === 'all' || !c.trainer_paid);
-  const unpaid = (cs || []).filter(c => !c.trainer_paid);
-  const late = unpaid.filter(c => c.end_date && due(c) < t0), week = unpaid.filter(c => c.end_date && due(c) >= t0 && due(c) <= addDays(t0, 7));
+  // سطر لكل مدرب: الدورة العادية سطر واحد، والدورة بأكثر من مدرب سطر لكل مدرب حسب محاضراته
+  const items = [];
+  (cs || []).forEach(c => {
+    if (!hasPlan(c)) {
+      items.push({ c, name: c.trainer_name, days: Number(c.training_days) || 0, rate: Number(c.trainer_day_rate) || 0, start: c.start_date, end: c.end_date,
+        paid: c.trainer_paid, paid_at: c.trainer_paid_at, paid_jod: c.trainer_paid_jod, expense_id: c.trainer_expense_id });
+      return;
+    }
+    const ss = planSessions(c);
+    c.trainer_plan.trainers.forEach(t => {
+      const p = (pays || []).find(x => x.cohort_id === c.id && x.trainer_id === t.id) || {};
+      const mine = ss.filter(x => x.t.id === t.id);
+      items.push({ c, tid: t.id, name: t.name, days: planCount(c.trainer_plan, t.id), rate: Number(p.day_rate) || 0, start: (mine[0] || {}).d, end: (mine[mine.length - 1] || {}).d,
+        paid: !!p.paid, paid_at: p.paid_at, paid_jod: p.paid_jod, expense_id: p.expense_id });
+    });
+  });
+  // مدرب دُفع أجره ثم أُزيل من توزيع الدورة: يبقى سجل دفعه ظاهرًا
+  (pays || []).filter(p => p.paid).forEach(p => {
+    const c = (cs || []).find(x => x.id === p.cohort_id);
+    if (!c || (hasPlan(c) && c.trainer_plan.trainers.some(t => t.id === p.trainer_id))) return;
+    items.push({ c, tid: p.trainer_id, name: p.trainer_name, days: 0, rate: Number(p.day_rate) || 0, removed: true, paid: true, paid_at: p.paid_at, paid_jod: p.paid_jod, expense_id: p.expense_id });
+  });
+  const due = x => x.end ? addDays(x.end, 7) : null;
+  const owed = x => jod(x.rate * x.days);
+  const st = x => x.paid ? ['b-ok', 'مدفوع'] : !x.end ? ['b-new', 'لا يوجد تاريخ نهاية'] : due(x) < t0 ? ['b-bad', 'متأخر'] : due(x) <= addDays(t0, 7) ? ['b-orange', 'مستحق هذا الأسبوع'] : ['b-contacted', 'قادم'];
+  const list = items.filter(x => F.show === 'all' || !x.paid);
+  const unpaid = items.filter(x => !x.paid);
+  const late = unpaid.filter(x => x.end && due(x) < t0), week = unpaid.filter(x => x.end && due(x) >= t0 && due(x) <= addDays(t0, 7));
+  const noRate = unpaid.filter(x => x.tid && !x.rate);
   const fundBal = jod(jSum(al || [], 'amount_usd') - jSum(ex || [], 'amount'));
-  const sumOwed = arr => arr.reduce((s, c) => s + owed(c), 0);
+  const sumOwed = arr => arr.reduce((s, x) => s + owed(x), 0);
   main.innerHTML = `<div class="head"><h1>مستحقات المدربين</h1></div>
-    <p class="muted">المستحق = عدد الأيام × أجر اليوم (من صفحة الدفعة). موعد الدفع = نهاية الدورة + 7 أيام. الدفع يُخصم من صندوق «أجور المدربين».</p>
+    <p class="muted">المستحق = عدد الأيام × أجر اليوم (من صفحة الدفعة). موعد الدفع = نهاية الدورة + 7 أيام. الدفع يُخصم من صندوق «أجور المدربين».<br>في الدورة التي فيها أكثر من مدرب: لكل مدرب سطر، والمستحق = عدد محاضراته × أجر المحاضرة، وموعد دفعه = آخر محاضرة له + 7 أيام.</p>
+    ${noRate.length ? `<div class="warn">اكتب أجر المحاضرة لـ: ${noRate.map(x => esc(x.name)).join('، ')} (زر «تعديل»).</div>` : ''}
     <div class="grid k4" style="margin-bottom:12px">
       <div class="kpi ${late.length ? 'red' : ''}"><div class="n">${jodN(sumOwed(late))}</div><div class="l">متأخر (${late.length} دورة)</div></div>
       <div class="kpi ${week.length ? 'orange' : ''}"><div class="n">${jodN(sumOwed(week))}</div><div class="l">مستحق خلال 7 أيام (${week.length})</div></div>
@@ -3087,18 +3112,29 @@ async function viewTrainerDues(main) {
       <div class="kpi ${fundBal < sumOwed(unpaid) ? 'orange' : 'green'}"><div class="n">${jodN(fundBal)}</div><div class="l">رصيد صندوق المدربين</div></div></div>
     <div class="filters"><label>عرض <select id="tShow"><option value="open" ${F.show === 'open' ? 'selected' : ''}>غير المدفوع</option><option value="all" ${F.show === 'all' ? 'selected' : ''}>الكل</option></select></label></div>` +
     table([
-      { t: 'الدورة', f: c => `<a href="#/cohort/${c.id}"><b>${esc(progName(c.program_id))}</b></a><br><span class="muted">${esc(c.title || '')}</span>` },
-      { t: 'المدرب', f: c => `<b>${esc(c.trainer_name)}</b>` },
-      { t: 'الأيام × الأجر', num: true, f: c => `${Number(c.training_days) || 0} × ${money(c.trainer_day_rate || 0)}` },
-      { t: 'المستحق', num: true, f: c => `<b>${jodN(c.trainer_paid ? c.trainer_paid_jod : owed(c))}</b>` },
-      { t: 'البداية / النهاية', f: c => `${esc(c.start_date || '—')}<br>${esc(c.end_date || '—')}` },
-      { t: 'موعد الدفع', f: c => c.trainer_paid ? esc(c.trainer_paid_at || '') : esc(due(c) || '—') },
-      { t: 'الحالة', f: c => `<span class="badge ${st(c)[0]}">${st(c)[1]}</span>` },
-      { t: '', f: c => c.trainer_paid ? `<button class="btn sm" data-tun="${c.id}">إلغاء الدفع</button>` : `<button class="btn sm green" data-tpay="${c.id}">دفع</button> <button class="btn sm" data-ted="${c.id}">تعديل</button>` }
+      { t: 'الدورة', f: x => `<a href="#/cohort/${x.c.id}"><b>${esc(progName(x.c.program_id))}</b></a><br><span class="muted">${esc(x.c.title || '')}</span>` },
+      { t: 'المدرب', f: x => `<b>${esc(x.name)}</b>${x.removed ? '<br><span class="muted">أُزيل من توزيع الدورة</span>' : ''}` },
+      { t: 'الأيام × الأجر', num: true, f: x => x.removed ? '—' : `${x.days} × ${money(x.rate)}` },
+      { t: 'المستحق', num: true, f: x => `<b>${jodN(x.paid ? x.paid_jod : owed(x))}</b>` },
+      { t: 'البداية / النهاية', f: x => `${esc(x.start || '—')}<br>${esc(x.end || '—')}` },
+      { t: 'موعد الدفع', f: x => x.paid ? esc(x.paid_at || '') : esc(due(x) || '—') },
+      { t: 'الحالة', f: x => `<span class="badge ${st(x)[0]}">${st(x)[1]}</span>` },
+      { t: '', f: x => { const i = items.indexOf(x); return x.paid ? `<button class="btn sm" data-tun="${i}">إلغاء الدفع</button>` : `<button class="btn sm green" data-tpay="${i}">دفع</button> <button class="btn sm" data-ted="${i}">تعديل</button>`; } }
     ], list);
+  const payRow = (x, v) => sb.from('cohort_trainer_pay').upsert({ cohort_id: x.c.id, trainer_id: x.tid, trainer_name: x.name, ...v }, { onConflict: 'cohort_id,trainer_id' });
   $('#tShow').onchange = e => { F.show = e.target.value; route(); };
   $$('[data-ted]', main).forEach(b => b.onclick = () => {
-    const c = cs.find(x => x.id === b.dataset.ted);
+    const x = items[b.dataset.ted], c = x.c;
+    if (x.tid) {
+      modal(`أجر المدرب ${x.name} — ${progName(c.program_id)}`, `
+        <label>أجر المحاضرة / اليوم التدريبي ($)<input type="number" step="any" min="0" name="day_rate" value="${esc(x.rate || '')}"></label>
+        <p class="muted full">عدد محاضراته ${x.days}. لتغيير الاسم أو اليوم أو عدد المحاضرات افتح «تعديل» في جدول الدورات الشهري.</p>`,
+      async f => {
+        const { error } = await payRow(x, { day_rate: f.day_rate === null ? null : Number(f.day_rate) });
+        if (fail(error)) return false; toast('تم الحفظ'); route();
+      });
+      return;
+    }
     modal('بيانات المدرب — ' + progName(c.program_id), `
       <label>المدرب<input name="trainer_name" value="${esc(c.trainer_name || '')}"></label>
       <label>أجر اليوم ($)<input type="number" step="any" name="trainer_day_rate" value="${esc(c.trainer_day_rate || '')}"></label>
@@ -3111,26 +3147,28 @@ async function viewTrainerDues(main) {
     });
   });
   $$('[data-tpay]', main).forEach(b => b.onclick = () => {
-    const c = cs.find(x => x.id === b.dataset.tpay);
-    modal('دفع أجر المدرب ' + c.trainer_name, `
-      <label>المبلغ (دينار) *<input type="number" step="any" min="0.01" name="amount" required value="${esc(owed(c) || '')}"></label>
+    const x = items[b.dataset.tpay], c = x.c;
+    modal('دفع أجر المدرب ' + x.name, `
+      <label>المبلغ (دينار) *<input type="number" step="any" min="0.01" name="amount" required value="${esc(owed(x) || '')}"></label>
       <label>تاريخ الدفع<input type="date" name="paid_at" value="${esc(today())}"></label>
       <label>دُفع من حساب<select name="account_id">${accOptsJ(accs || [])}</select></label>
-      <p class="muted full">المحسوب: ${Number(c.training_days) || 0} يوم × ${money(c.trainer_day_rate || 0)} = ${money((Number(c.trainer_day_rate) || 0) * (Number(c.training_days) || 0))} ≈ ${jodN(owed(c))}</p>`,
+      <p class="muted full">المحسوب: ${x.days} ${x.tid ? 'محاضرة' : 'يوم'} × ${money(x.rate)} = ${money(x.rate * x.days)} ≈ ${jodN(owed(x))}</p>`,
     async f => {
       const amt = Number(f.amount);
-      const eid = await payFromFund({ fund_key: 'trainers', amount_jod: amt, account_id: f.account_id, category: 'trainer', cohort_id: c.id, program_id: c.program_id, spent_at: f.paid_at, notes: `أجر المدرب ${c.trainer_name} — ${progName(c.program_id)} ${c.title || ''}` });
+      const eid = await payFromFund({ fund_key: 'trainers', amount_jod: amt, account_id: f.account_id, category: 'trainer', cohort_id: c.id, program_id: c.program_id, spent_at: f.paid_at, notes: `أجر المدرب ${x.name} — ${progName(c.program_id)} ${c.title || ''}` });
       if (!eid) return false;
-      const { error } = await sb.from('cohorts').update({ trainer_paid: true, trainer_paid_at: f.paid_at, trainer_paid_jod: amt, trainer_expense_id: eid }).eq('id', c.id);
+      const { error } = x.tid ? await payRow(x, { paid: true, paid_at: f.paid_at, paid_jod: amt, expense_id: eid })
+        : await sb.from('cohorts').update({ trainer_paid: true, trainer_paid_at: f.paid_at, trainer_paid_jod: amt, trainer_expense_id: eid }).eq('id', c.id);
       if (fail(error)) { await unpayExpense(eid); return false; }
       toast('سُجّل دفع أجر المدرب'); route();
     }, 'تأكيد الدفع');
   });
   $$('[data-tun]', main).forEach(b => b.onclick = async () => {
-    const c = cs.find(x => x.id === b.dataset.tun);
+    const x = items[b.dataset.tun], c = x.c;
     if (!confirm('إلغاء دفع أجر المدرب؟ سيُحذف المصروف المرتبط.')) return;
-    if (!(await unpayExpense(c.trainer_expense_id))) return;
-    const { error } = await sb.from('cohorts').update({ trainer_paid: false, trainer_paid_at: null, trainer_paid_jod: null, trainer_expense_id: null }).eq('id', c.id);
+    if (!(await unpayExpense(x.expense_id))) return;
+    const { error } = x.tid ? await payRow(x, { paid: false, paid_at: null, paid_jod: null, expense_id: null })
+      : await sb.from('cohorts').update({ trainer_paid: false, trainer_paid_at: null, trainer_paid_jod: null, trainer_expense_id: null }).eq('id', c.id);
     if (!fail(error)) route();
   });
 }
@@ -3138,23 +3176,92 @@ async function viewTrainerDues(main) {
 /* ---------------------------------------------------------------------
    4) الدفعات (الشُّعب) وقوائم الانتظار
    --------------------------------------------------------------------- */
+/* أكثر من مدرب في الدورة: trainer_plan = { mode, trainers: [{ id, name, day }], order: [رقم مدرب كل أسبوع] }
+   التواريخ تُحسب من تاريخ البدء: محاضرة واحدة كل أسبوع، في يوم مدرب ذلك الأسبوع */
+const hasPlan = c => !!(c.trainer_plan && (c.trainer_plan.trainers || []).length && (c.trainer_plan.order || []).length);
+const planCount = (p, id) => p.order.filter(x => x === id).length;
+const planDays = p => [...new Set(p.trainers.map(t => t.day))].sort((a, b) => a - b);
+const planDaysTxt = c => c.trainer_plan.trainers.map(t => `${WDAYS[t.day]} (${t.name})`).join('، ');
+function planSessions(c) {
+  if (!hasPlan(c) || !c.start_date) return [];
+  const p = c.trainer_plan, days = planDays(p), by = Object.fromEntries(p.trainers.map(t => [t.id, t]));
+  // بداية الأسبوع هي اليوم الذي يجعل أيام المدربين متقاربة (الجمعة ثم السبت)، حتى لا تجتمع محاضرتان في نهاية أسبوع واحدة
+  const span = s => Math.max(...days.map(d => (d - s + 7) % 7));
+  const w0 = days.reduce((m, d) => span(d) < span(m) ? d : m);
+  const off = t => (t.day - w0 + 7) % 7;
+  let w = addDays(c.start_date, -((new Date(c.start_date + 'T12:00:00').getDay() - w0 + 7) % 7));
+  if (addDays(w, off(by[p.order[0]])) < c.start_date) w = addDays(w, 7);
+  return p.order.map((id, i) => ({ d: addDays(w, i * 7 + off(by[id])), t: by[id] }));
+}
+function trainerPlanEditor(box, plan, startDate, changed) {
+  const newId = () => 't' + Math.random().toString(36).slice(2, 9);
+  let mode = (plan || {}).mode || 'seq';
+  let T = plan ? plan.trainers.map(t => ({ ...t, n: planCount(plan, t.id) })) : [];
+  let order = plan ? [...plan.order] : [];
+  const value = () => ({ mode, trainers: T.map(({ id, name, day }) => ({ id, name: name.trim(), day })), order: [...order] });
+  const deal = () => {
+    order = [];
+    if (mode === 'seq') T.forEach(t => { for (let i = 0; i < t.n; i++) order.push(t.id); });
+    else for (let i = 0; T.some(t => t.n > i); i++) T.forEach(t => { if (t.n > i) order.push(t.id); });
+  };
+  const weeks = () => {
+    const ss = planSessions({ start_date: startDate(), trainer_plan: value() });
+    $('.tpw', box).innerHTML = !order.length ? '<div class="muted">اكتب عدد محاضرات كل مدرب، فتظهر هنا كل محاضرة وتاريخها.</div>' : `<div class="table-wrap" style="max-height:320px;overflow:auto"><table>
+      <thead><tr><th>الأسبوع</th><th>التاريخ</th><th>اليوم</th><th>المدرب</th></tr></thead><tbody>${order.map((id, i) => `<tr><td class="num">${i + 1}</td><td style="white-space:nowrap">${esc((ss[i] || {}).d || '—')}</td>
+      <td>${esc(WDAYS[T.find(t => t.id === id).day])}</td><td><select data-w="${i}" style="min-width:90px">${T.map(t => `<option value="${t.id}" ${t.id === id ? 'selected' : ''}>${esc(t.name || 'بلا اسم')}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table></div>`;
+    $$('[data-w]', box).forEach(s => s.onchange = () => {
+      order[Number(s.dataset.w)] = s.value;
+      T.forEach((t, i) => { t.n = order.filter(x => x === t.id).length; $(`[data-n="${i}"]`, box).value = t.n; });
+      weeks(); changed();
+    });
+  };
+  const draw = () => {
+    box.innerHTML = `<div style="border:1px solid #cbd5e1;border-radius:8px;padding:10px">
+      ${T.map((t, i) => `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
+        <label style="flex:1;min-width:150px">المدرب ${i + 1}<input data-name="${i}" value="${esc(t.name)}"></label>
+        <label>يومه<select data-day="${i}">${[6, 0, 1, 2, 3, 4, 5].map(d => `<option value="${d}" ${d === t.day ? 'selected' : ''}>${WDAYS[d]}</option>`).join('')}</select></label>
+        <label style="width:120px">عدد محاضراته<input type="number" min="0" max="200" step="1" data-n="${i}" value="${t.n || ''}"></label>
+        ${T.length > 2 ? `<button type="button" class="btn sm danger" data-rm="${i}">حذف</button>` : ''}</div>`).join('')}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px"><button type="button" class="btn sm" data-addt>➕ مدرب آخر</button>
+        <label>ترتيب المحاضرات<select data-mode><option value="seq" ${mode === 'seq' ? 'selected' : ''}>يكمل الأول ثم يبدأ الثاني</option><option value="alt" ${mode === 'alt' ? 'selected' : ''}>بالتناوب أسبوعًا بأسبوع</option></select></label></div>
+      <div class="muted" style="margin-bottom:8px">يمكنك تغيير مدرب أي أسبوع من الجدول، فينتقل تاريخه إلى يوم ذلك المدرب. تغيير العدد أو الترتيب يعيد التوزيع من البداية.${isAdmin() ? ' أجر كل مدرب يُكتب في صفحة «مستحقات المدربين».' : ''}</div>
+      <div class="tpw"></div></div>`;
+    $$('[data-name]', box).forEach(e => e.oninput = () => { T[e.dataset.name].name = e.value; weeks(); });
+    $$('[data-day]', box).forEach(e => e.onchange = () => { T[e.dataset.day].day = Number(e.value); weeks(); changed(); });
+    $$('[data-n]', box).forEach(e => e.oninput = () => { T[e.dataset.n].n = Math.min(200, Math.max(0, Math.floor(Number(e.value) || 0))); deal(); weeks(); changed(); });
+    $$('[data-rm]', box).forEach(e => e.onclick = () => { T.splice(Number(e.dataset.rm), 1); deal(); draw(); changed(); });
+    $('[data-addt]', box).onclick = () => { T.push({ id: newId(), name: '', day: 6, n: 0 }); draw(); };
+    $('[data-mode]', box).onchange = e => { mode = e.target.value; deal(); weeks(); changed(); };
+    weeks();
+  };
+  const seed = one => {
+    if (T.length) return;
+    const day = one.day === undefined ? 6 : one.day;
+    T = [{ id: newId(), name: one.name, day, n: one.n }, { id: newId(), name: '', day: day === 5 ? 6 : 5, n: 0 }];
+    deal(); draw();
+  };
+  if (T.length) draw();
+  return { value, seed, weeks: () => { if (T.length) weeks(); } };
+}
 function cohortForm(c = {}) {
   const dw = c.days_of_week || [];
   const form = modal(c.id ? 'تعديل الدفعة' : 'دفعة جديدة', `
     <label class="full">البرنامج *<select name="program_id" required>${programOpts(c.program_id)}</select></label>
     <label>اسم الدفعة<input name="title" placeholder="مثال: دفعة فبراير 2027" value="${esc(c.title)}"></label>
     <label>تاريخ البدء<input type="date" name="start_date" value="${esc(c.start_date)}"></label>
-    <div class="full"><div style="margin-bottom:4px">أيام الدوام</div>${[6, 0, 1, 2, 3, 4, 5].map(d => `<label class="chk" style="display:inline-flex;margin-left:12px"><input type="checkbox" name="day_${d}" ${dw.includes(d) ? 'checked' : ''}> ${WDAYS[d]}</label>`).join('')}</div>
+    <label class="full">مدربو الدورة<select id="tpMulti"><option value="">مدرب واحد</option><option value="1" ${hasPlan(c) ? 'selected' : ''}>أكثر من مدرب، لكل مدرب يومه</option></select></label>
+    <div class="full" id="tpBox"></div>
+    <div class="full" data-one><div style="margin-bottom:4px">أيام الدوام</div>${[6, 0, 1, 2, 3, 4, 5].map(d => `<label class="chk" style="display:inline-flex;margin-left:12px"><input type="checkbox" name="day_${d}" ${dw.includes(d) ? 'checked' : ''}> ${WDAYS[d]}</label>`).join('')}</div>
     <label>من الساعة${timeSel('time_from', c.time_from || '')}</label>
     <label>إلى الساعة${timeSel('time_to', c.time_to || '')}</label>
-    <label>عدد الجلسات (المحاضرات)<input type="number" min="1" name="sessions_count" value="${esc(c.sessions_count)}"></label>
+    <label data-one>عدد الجلسات (المحاضرات)<input type="number" min="1" name="sessions_count" value="${esc(c.sessions_count)}"></label>
     <label>الساعات التدريبية (كما في الكتيب)<input type="number" step="any" name="total_hours" value="${esc(c.total_hours)}" placeholder="مثال: 24"></label>
     <div class="full muted" style="margin:0">الساعة التدريبية = 45 دقيقة. يوم تدريبي مدته 3 ساعات فعلية = 4 ساعات تدريبية. اكتب الساعات التدريبية من الكتيب فيُحسب عدد الجلسات وحده، أو اكتب عدد الجلسات فتُحسب الساعات التدريبية.</div>
     <div class="full ok-box" id="schCalc" style="margin:0">اختر تاريخ البدء والأيام ووقت الجلسة، ثم اكتب الساعات التدريبية أو عدد الجلسات.</div>
     <label>المواعيد (نص إضافي)<input name="schedule_text" placeholder="مثال: بتوقيت الأردن" value="${esc(c.schedule_text)}"></label>
-    <label>المدرب<input name="trainer_name" value="${esc(c.trainer_name)}"></label>
-    <label>أجر اليوم التدريبي ($)<input type="number" step="any" name="trainer_day_rate" value="${esc(c.trainer_day_rate)}"></label>
-    <label>عدد الأيام التدريبية<input type="number" name="training_days" value="${esc(c.training_days)}"></label>
+    <label data-one>المدرب<input name="trainer_name" value="${esc(c.trainer_name)}"></label>
+    <label data-one>أجر اليوم التدريبي ($)<input type="number" step="any" name="trainer_day_rate" value="${esc(c.trainer_day_rate)}"></label>
+    <label data-one>عدد الأيام التدريبية<input type="number" name="training_days" value="${esc(c.training_days)}"></label>
     <label>تاريخ الانتهاء<input type="date" name="end_date" value="${esc(c.end_date)}"></label>
     <label>الحد الأدنى للطلاب<input type="number" name="min_students" value="${esc(c.min_students || 5)}"></label>
     <label>العدد المستهدف<input type="number" name="target_students" value="${esc(c.target_students || 10)}"></label>
@@ -3166,6 +3273,15 @@ function cohortForm(c = {}) {
     [0, 1, 2, 3, 4, 5, 6].forEach(d => delete f['day_' + d]);
     if (!f.days_of_week.length) f.days_of_week = null;
     ['trainer_day_rate', 'training_days', 'min_students', 'target_students', 'sessions_count', 'total_hours'].forEach(k => { if (f[k] !== null && f[k] !== undefined) f[k] = Number(f[k]); });
+    if (multi()) {
+      const p = tp.value();
+      const bad = p.trainers.length < 2 ? 'أضف مدربين على الأقل، أو اختر «مدرب واحد»' : p.trainers.some(t => !t.name) ? 'اكتب اسم كل مدرب'
+        : p.trainers.some(t => !planCount(p, t.id)) ? 'يوجد مدرب بلا محاضرات. اكتب عدد محاضراته أو احذفه' : c.trainer_paid ? 'أجر مدرب هذه الدورة مدفوع. ألغِ الدفع أولًا من «مستحقات المدربين» ثم وزّع المحاضرات' : '';
+      if (bad) { toast(bad, true); return false; }
+      f.trainer_plan = p; f.trainer_name = p.trainers.map(t => t.name).join('، ');
+      f.days_of_week = planDays(p); f.sessions_count = p.order.length;
+      delete f.trainer_day_rate; delete f.training_days;
+    } else if (hasPlan(c)) f.trainer_plan = null;
     const q = c.id ? sb.from('cohorts').update(f).eq('id', c.id) : sb.from('cohorts').insert(f).select('id').single();
     const { data, error } = await q;
     if (fail(error)) return false;
@@ -3173,9 +3289,12 @@ function cohortForm(c = {}) {
     c.id || location.hash === '#/schedule' ? route() : (location.hash = '#/cohort/' + data.id);
   });
   const val = n => $(`[name=${n}]`, form).value;
+  const multi = () => $('#tpMulti', form).value === '1';
   const recalc = (keepHours) => {
-    const days = [0, 1, 2, 3, 4, 5, 6].filter(d => $(`[name=day_${d}]`, form).checked);
-    const x = { start_date: val('start_date'), days_of_week: days, sessions_count: Number(val('sessions_count')) || 0, time_from: val('time_from'), time_to: val('time_to') };
+    const plan = multi() ? tp.value() : null;
+    const days = plan ? planDays(plan) : [0, 1, 2, 3, 4, 5, 6].filter(d => $(`[name=day_${d}]`, form).checked);
+    if (plan) $('[name=sessions_count]', form).value = plan.order.length || '';
+    const x = { trainer_plan: plan, start_date: val('start_date'), days_of_week: days, sessions_count: Number(val('sessions_count')) || 0, time_from: val('time_from'), time_to: val('time_to') };
     const hp = sessHours(x);
     const box = $('#schCalc', form);
     if (!x.start_date || !days.length || !x.sessions_count) { box.textContent = 'اختر تاريخ البدء والأيام ووقت الجلسة، ثم اكتب الساعات التدريبية أو عدد الجلسات.'; return; }
@@ -3185,16 +3304,30 @@ function cohortForm(c = {}) {
     const real = Math.round(hp * x.sessions_count * 10) / 10, th = trainHrs(real);
     if (hp && keepHours !== true) $('[name=total_hours]', form).value = th;
     const want = Number(val('total_hours')) || 0;
-    box.innerHTML = `${x.sessions_count} جلسة (${days.map(d => WDAYS[d]).join('، ')})${hp ? ` × ${hp} ساعة فعلية = ${real} ساعة فعلية = <b>${th} ساعة تدريبية</b>` : ''}. أول جلسة ${esc(ds[0])}، وآخر جلسة <b>${esc(end)}</b>.${hp && want && Math.abs(want - th) > 0.05 ? `<br><span class="badge b-orange">الكتيب ${want} ساعة تدريبية، والجلسات تعطي ${th}</span>` : ''}`;
+    box.innerHTML = `${x.sessions_count} جلسة (${days.map(d => WDAYS[d]).join('، ')})${hp ? ` × ${hp} ساعة فعلية = ${real} ساعة فعلية = <b>${th} ساعة تدريبية</b>` : ''}. أول جلسة ${esc(ds[0])}، وآخر جلسة <b>${esc(end)}</b>.${plan && ds[0] !== x.start_date ? `<br><span class="badge b-orange">تاريخ البدء ${esc(x.start_date)} ليس يوم المدرب الأول، فأول محاضرة ${esc(ds[0])}</span>` : ''}${hp && want && Math.abs(want - th) > 0.05 ? `<br><span class="badge b-orange">الكتيب ${want} ساعة تدريبية، والجلسات تعطي ${th}</span>` : ''}`;
   };
   // كتابة الساعات التدريبية من الكتيب تحسب عدد الجلسات
   $('[name=total_hours]', form).addEventListener('input', () => {
     const want = Number(val('total_hours')) || 0;
     const hp = sessHours({ time_from: val('time_from'), time_to: val('time_to') });
+    if (multi()) { recalc(true); return; }
     if (want && hp) { $('[name=sessions_count]', form).value = Math.ceil(want * 0.75 / hp - 1e-9); recalc(true); }
   });
   ['start_date', 'sessions_count', 'time_from', 'time_to', ...[0, 1, 2, 3, 4, 5, 6].map(d => 'day_' + d)].forEach(n => $(`[name=${n}]`, form).addEventListener('change', () => recalc()));
   $('[name=sessions_count]', form).addEventListener('input', () => recalc());
+  // أكثر من مدرب
+  const tp = trainerPlanEditor($('#tpBox', form), hasPlan(c) ? c.trainer_plan : null, () => val('start_date'), () => recalc());
+  const showMode = () => { $$('[data-one]', form).forEach(e => { e.style.display = multi() ? 'none' : ''; }); $('#tpBox', form).style.display = multi() ? '' : 'none'; };
+  $('#tpMulti', form).onchange = () => {
+    if (multi()) tp.seed({ name: val('trainer_name'), day: [6, 0, 1, 2, 3, 4, 5].find(d => $(`[name=day_${d}]`, form).checked), n: Number(val('sessions_count')) || 0 });
+    else {
+      const t = tp.value().trainers[0];
+      if (t) { $('[name=trainer_name]', form).value = t.name; [0, 1, 2, 3, 4, 5, 6].forEach(d => { $(`[name=day_${d}]`, form).checked = d === t.day; }); }
+    }
+    showMode(); recalc(true);
+  };
+  $('[name=start_date]', form).addEventListener('change', () => tp.weeks());
+  showMode();
   if (c.id && dw.length && c.sessions_count) recalc(true);
   progPicker(form);
   bindTimeSel(form);
@@ -3215,6 +3348,7 @@ const sessHours = c => {
 };
 // تواريخ الجلسات: من تاريخ البدء على أيام الدوام حتى يكتمل عدد الجلسات (أو حتى تاريخ الانتهاء)
 function cohortSessions(c) {
+  if (hasPlan(c)) return c.start_date ? planSessions(c).map(x => x.d) : [];
   const days = c.days_of_week || [];
   if (!c.start_date || !days.length) return c.start_date ? [c.start_date] : [];
   const out = []; let d = c.start_date;
@@ -3241,6 +3375,7 @@ async function viewSchedule(main) {
     .filter(c => c._end >= m1);
   const can = canVerify();
   const COLORS = ['#2563eb', '#16a34a', '#d97706', '#9333ea', '#dc2626', '#0891b2', '#db2777', '#4d7c0f', '#7c3aed', '#b45309'];
+  rows.forEach(c => { if (hasPlan(c)) c._t = Object.fromEntries(planSessions(c).map(x => [x.d, x.t.name])); });
   rows.forEach((c, i) => { c._color = COLORS[i % COLORS.length]; c._h = sessHours(c); });
   const inMonth = c => c._s.filter(d => d >= m1 && d <= mEnd);
   const monthHours = rows.reduce((t, c) => t + inMonth(c).length * c._h, 0);
@@ -3257,7 +3392,7 @@ async function viewSchedule(main) {
   for (let d = m1; d <= mEnd; d = addDays(d, 1)) {
     const list = (byDay[d] || []).sort((a, b) => String(a.time_from).localeCompare(String(b.time_from)));
     cells += `<div class="cal-c ${d === today() ? 'today' : ''}"><div class="cal-d">${Number(d.slice(8))}</div>${list.map(c =>
-      `<a class="cal-e" href="#/cohort/${c.id}" style="border-right-color:${c._color}" title="${esc(progName(c.program_id))}">${c.time_from ? `<b>${esc(t12(c.time_from))}</b> ` : ''}${esc(progName(c.program_id))}${c.start_date === d ? ' 🚀' : ''}${c._end === d ? ' 🏁' : ''}</a>`).join('')}</div>`;
+      `<a class="cal-e" href="#/cohort/${c.id}" style="border-right-color:${c._color}" title="${esc(progName(c.program_id))}">${c.time_from ? `<b>${esc(t12(c.time_from))}</b> ` : ''}${c._t ? `<b>(${esc(c._t[d] || '')})</b> ` : ''}${esc(progName(c.program_id))}${c.start_date === d ? ' 🚀' : ''}${c._end === d ? ' 🏁' : ''}</a>`).join('')}</div>`;
   }
   main.innerHTML = `<div class="head"><h1>🗓️ جدول الدورات الشهري</h1>
     <div class="actions"><button class="btn" id="mPrev">→ الشهر السابق</button><input type="month" id="mPick" value="${esc(ym)}"><button class="btn" id="mNext">الشهر التالي ←</button>
@@ -3276,7 +3411,7 @@ async function viewSchedule(main) {
     ${table([
       { t: 'البرنامج', f: c => `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${c._color};margin-left:6px"></span>${esc(progName(c.program_id))}${c.title ? `<br><span class="muted">${esc(c.title)}</span>` : ''}` },
       { t: 'النوع', f: c => esc(L.kind[(S.programs.find(p => p.id === c.program_id) || {}).kind] || '') },
-      { t: 'الأيام', f: c => (c.days_of_week || []).length ? esc(c.days_of_week.map(d => WDAYS[d]).join('، ')) : '<span class="muted">—</span>' },
+      { t: 'الأيام', f: c => hasPlan(c) ? esc(planDaysTxt(c)) : (c.days_of_week || []).length ? esc(c.days_of_week.map(d => WDAYS[d]).join('، ')) : '<span class="muted">—</span>' },
       { t: 'الساعة', f: c => c.time_from ? `${esc(t12(c.time_from))} – ${esc(t12(c.time_to))}` : '<span class="muted">—</span>' },
       { t: 'الجلسات', num: true, f: c => c.sessions_count || (c._s.length > 1 ? c._s.length : '—') },
       { t: 'الساعات التدريبية', num: true, f: c => c.total_hours || (c._h && c._s.length > 1 ? trainHrs(c._h * c._s.length) : '—') },
@@ -3306,11 +3441,11 @@ async function viewSchedule(main) {
         <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><b style="font-size:16px">${esc(progName(c.program_id))}</b>${badge(L.cohort, c.status)}</div>
         ${c.title ? `<div class="muted">${esc(c.title)}</div>` : ''}
         <div class="table-wrap" style="margin-top:8px"><table><tbody>
-          <tr><th>الأيام</th><td>${(c.days_of_week || []).length ? esc(c.days_of_week.map(d => WDAYS[d]).join('، ')) : 'غير محدد'}</td></tr>
+          <tr><th>الأيام</th><td>${hasPlan(c) ? esc(planDaysTxt(c)) : (c.days_of_week || []).length ? esc(c.days_of_week.map(d => WDAYS[d]).join('، ')) : 'غير محدد'}</td></tr>
           <tr><th>الساعة (بتوقيت الأردن)</th><td>${c.time_from ? esc(t12(c.time_from) + ' – ' + t12(c.time_to)) : 'غير محدد'}</td></tr>
           <tr><th>تاريخ البدء</th><td>${esc(fmtD(c.start_date))}</td></tr>
           <tr><th>تاريخ الانتهاء</th><td>${esc(fmtD(c._end))}</td></tr>
-          <tr><th>الجلسة القادمة</th><td>${next ? esc(fmtD(next)) : '—'}</td></tr>
+          <tr><th>الجلسة القادمة</th><td>${next ? esc(fmtD(next)) + (hasPlan(c) ? ` مع ${esc(planSessions(c).find(x => x.d === next).t.name)}` : '') : '—'}</td></tr>
           <tr><th>عدد الجلسات / الساعات التدريبية</th><td>${esc(c.sessions_count || (c._s.length > 1 ? c._s.length : '—'))} / ${esc(c.total_hours || (c._h && c._s.length > 1 ? trainHrs(c._h * c._s.length) : '—'))}</td></tr>
           <tr><th>المدرب</th><td>${esc(c.trainer_name || '—')}</td></tr>
           ${c.schedule_text ? `<tr><th>ملاحظة المواعيد</th><td>${esc(c.schedule_text)}</td></tr>` : ''}
@@ -3418,7 +3553,12 @@ async function viewCohort(main, id) {
   const grpCell = r => { const g = gm[r.enrollment_id] || {}; return g.left_group ? '<span class="badge">غادر</span>' : g.in_group ? (groupOK(r) ? '<span class="badge b-ok">👥 داخل الجروب</span>' : '<span class="badge b-bad">داخل الجروب بدون عربون</span>') : groupOK(r) ? '<span class="badge b-orange">✅ مسموح، أضفه</span>' : '<span class="badge b-bad">⛔ لم يدفع العربون</span>'; };
   const pn = progName(c.program_id);
   const s = st || {};
-  const trainerCost = (Number(c.trainer_day_rate) || 0) * (Number(c.training_days) || 0);
+  let trainerCost = (Number(c.trainer_day_rate) || 0) * (Number(c.training_days) || 0);
+  if (hasPlan(c) && isAdmin()) {
+    const { data: tpay, error: te } = await sb.from('cohort_trainer_pay').select('trainer_id,day_rate').eq('cohort_id', id);
+    fail(te);
+    trainerCost = c.trainer_plan.trainers.reduce((t, x) => t + planCount(c.trainer_plan, x.id) * (Number((((tpay || []).find(p => p.trainer_id === x.id)) || {}).day_rate) || 0), 0);
+  }
   const startMsg = r => fillTpl('wa_cohort_start', { name: r.full_name, program: pn, date: c.start_date || '' });
   main.innerHTML = `<div class="head"><h1>${esc(pn)} — ${esc(c.title || '')} ${badge(L.cohort, c.status)}</h1>
     <div class="actions">${canVerify() ? '<button class="btn" id="edit">تعديل</button>' : ''}${c.whatsapp_group ? `<a class="btn wa" target="_blank" rel="noopener" href="${esc(c.whatsapp_group)}">جروب الواتساب</a>` : ''}</div></div>
@@ -3427,8 +3567,11 @@ async function viewCohort(main, id) {
       <div class="kpi orange"><div class="n">${s.waiting || 0}</div><div class="l">بالانتظار</div></div>
       <div class="kpi green"><div class="n">${s.paying || 0} / ${c.min_students}</div><div class="l">دفعوا / الحد الأدنى</div></div>
       <div class="kpi"><div class="n">${money(s.collected)}</div><div class="l">المحصّل</div></div>
-      ${isAdmin() ? `<div class="kpi red"><div class="n">${money(trainerCost)}</div><div class="l">تكلفة المدرب المتوقعة (${esc(c.trainer_name || '—')})</div></div>` : ''}
+      ${isAdmin() ? `<div class="kpi red"><div class="n">${money(trainerCost)}</div><div class="l">تكلفة ${hasPlan(c) ? 'المدربين' : 'المدرب'} المتوقعة (${esc(c.trainer_name || '—')})</div></div>` : ''}
     </div>
+    ${hasPlan(c) ? `<details class="card" style="margin-top:12px"><summary style="cursor:pointer"><b>المحاضرات وتواريخها ومدربوها (${c.trainer_plan.order.length})</b> — ${esc(planDaysTxt(c))}</summary>
+      ${table([{ t: 'الأسبوع', num: true, f: x => x.i }, { t: 'التاريخ', f: x => esc(x.d) }, { t: 'اليوم', f: x => esc(WDAYS[x.t.day]) }, { t: 'المدرب', f: x => esc(x.t.name) },
+        { t: '', f: x => x.d < today() ? '<span class="muted">مضت</span>' : x.d === today() ? '<span class="badge b-ok">اليوم</span>' : '' }], planSessions(c).map((x, i) => ({ ...x, i: i + 1 })))}</details>` : ''}
     <h2>الطلاب المسجّلون</h2>
     ${badIn.length ? `<div class="warn">⚠️ ${badIn.length} طالب داخل جروب الواتساب ولم يدفعوا العربون.</div>` : ''}
     ${canJoin.length ? `<div class="ok-box">✅ ${canJoin.length} طالب دفعوا العربون ولم يُضافوا للجروب بعد. <button class="btn sm primary" id="cpJoin">📋 نسخ أرقامهم</button> ثم افتح الجروب وأضفهم، وعلّم «أُضيف لجروب الواتساب» في صفحة كل طالب.</div>` : ''}
