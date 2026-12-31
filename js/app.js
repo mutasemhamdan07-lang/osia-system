@@ -267,6 +267,7 @@ const waKey = () => 'osiaWa:' + ((S.me || {}).id || '');
 function waPref() { try { const v = localStorage.getItem(waKey()); return WA_APPS[v] ? v : 'auto'; } catch (e) { return 'auto'; } }
 function waSettings() {
   modal('أي واتساب تفتح أزرار النظام؟', `
+    ${waWork() ? `<div class="full ok-box" style="margin:0">رقم عملك: <b dir="ltr">${esc(waWork())}</b><br>اختر التطبيق الذي عليه هذا الرقم.</div>` : ''}
     <p class="full muted">الاختيار لهذا الجهاز فقط (${DEVICE === 'pc' ? 'كمبيوتر' : DEVICE === 'android' ? 'هاتف أندرويد' : 'آيفون'}). إذا كنت تستخدم النظام من جهاز آخر فاختر عليه أيضًا.</p>
     <div class="full pick">${Object.entries(WA_APPS).map(([k, [t, d]]) => `<label class="pick-o"><input type="radio" name="wa" value="${k}" ${waPref() === k ? 'checked' : ''}><span><b>${t}</b><small>${d}</small></span></label>`).join('')}</div>
     <p class="full muted">${DEVICE === 'pc' ? 'ليفتح على رقم العمل: اربط رقم العمل بواتساب ويب على هذا المتصفح، ثم اختر «واتساب ويب».' : 'إذا كان الرقمان داخل تطبيق واتساب واحد، فبدّل إلى رقم العمل من داخل واتساب قبل الضغط على الزر.'}</p>`,
@@ -278,8 +279,11 @@ function waSettings() {
 }
 // روابط التطبيقات (غير https) لا تُفتح في تبويب جديد
 const waTarget = () => ['business', 'personal'].includes(waPref()) ? '' : 'target="_blank" rel="noopener"';
+// رقم واتساب العمل لكل موظف: تكتبه الإدارة في صفحة الموظفين (إعداد wa_work:رقم الموظف)، ويظهر آخره على الزر تذكيرًا
+const waWork = id => (S.settings || {})['wa_work:' + (id || (S.me || {}).id)] || '';
+const waFrom = () => { const d = waWork().replace(/\D/g, ''); return d ? ` <small>(من <bdi dir="ltr">…${esc(d.slice(-4))}</bdi>)</small>` : ''; };
 const waBtn = (phone, text, label = 'واتساب') => phone ?
-  `<a class="btn wa sm" ${waTarget()} href="${esc(waLink(phone, text))}">${esc(label)}</a>` : '';
+  `<a class="btn wa sm" ${waTarget()} href="${esc(waLink(phone, text))}" ${waWork() ? `title="أرسل من رقم العمل ${esc(waWork())}"` : ''}>${esc(label)}${waFrom()}</a>` : '';
 
 function table(cols, rows, onRowHref) {
   if (!rows.length) return '<div class="table-wrap"><div class="empty">لا توجد بيانات</div></div>';
@@ -4085,6 +4089,7 @@ async function viewUsers(main) {
     ${table([
       { t: 'الاسم', f: r => esc(r.full_name) }, { t: 'البريد', f: r => `<span dir="ltr">${esc(r.email)}</span>` },
       { t: 'الدور', f: r => esc(L.role[r.role]) },
+      { t: 'واتساب العمل', f: r => `<span dir="ltr">${esc(waWork(r.id) || '—')}</span>` },
       { t: 'الحالة', f: r => r.active ? '<span class="badge b-ok">مفعّل</span>' : '<span class="badge b-bad">موقوف</span>' },
       { t: 'الاستشارات', f: r => r.role === 'admin' || r.can_consult ? '✓' : '' },
       { t: '', f: r => `<button class="btn sm" data-edit="${r.id}">تعديل</button>` }
@@ -4100,6 +4105,7 @@ async function viewUsers(main) {
     modal('تعديل ' + u.full_name, `
       <label>الاسم<input name="full_name" required value="${esc(u.full_name)}"></label>
       <label>الهاتف<input name="phone" dir="ltr" value="${esc(u.phone)}"></label>
+      <label>رقم واتساب العمل (يظهر آخره على أزرار واتساب عند الموظف)<input name="wa_work" dir="ltr" placeholder="+44 ..." value="${esc(waWork(u.id))}"></label>
       <label>الدور<select name="role">${opts(L.role, u.role)}</select></label>
       <label class="chk"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> الحساب مفعّل</label>
       <label class="chk"><input type="checkbox" name="can_consult" ${u.can_consult ? 'checked' : ''}> يرى قسم الاستشارات للشركات</label>
@@ -4111,8 +4117,13 @@ async function viewUsers(main) {
         وعلامة «الاستشارات» تضيف قسم الاستشارات للشركات لأي دور.</div>`,
     async f => {
       if (u.id === S.me.id && (f.role !== 'admin' || !f.active)) { toast('لا يمكنك إزالة صلاحية الإدارة عن نفسك', true); return false; }
+      const work = f.wa_work || ''; delete f.wa_work;
       const { error } = await sb.from('profiles').update(f).eq('id', u.id);
       if (fail(error)) return false;
+      if (work !== waWork(u.id)) {
+        const { error: e2 } = await sb.from('settings').upsert({ key: 'wa_work:' + u.id, value: work });
+        if (fail(e2)) return false;
+      }
       toast('تم الحفظ'); route();
     });
   });
@@ -4151,7 +4162,7 @@ async function viewSettings(main) {
   };
   main.innerHTML = `<div class="head"><h1>الإعدادات</h1></div>
     <p class="muted">في الرسائل يمكن استخدام: {name} اسم الطالب، {program} البرنامج، {seller} البائع، {amount} المبلغ، {due} تاريخ الاستحقاق، {date} تاريخ البدء.</p>
-    <form class="f card" id="sf">${data.filter(r => r.key !== 'handoff_user').map(r => `<label class="full">${esc(names[r.key] || r.key)}<textarea name="${esc(r.key)}" rows="${/pay|contact/.test(r.key) ? 7 : 3}">${esc(r.value)}</textarea></label>`).join('')}
+    <form class="f card" id="sf">${data.filter(r => r.key !== 'handoff_user' && !r.key.startsWith('wa_work:')).map(r => `<label class="full">${esc(names[r.key] || r.key)}<textarea name="${esc(r.key)}" rows="${/pay|contact/.test(r.key) ? 7 : 3}">${esc(r.value)}</textarea></label>`).join('')}
     <div class="full"><button class="btn primary">حفظ الإعدادات</button></div></form>`;
   $('#sf').addEventListener('submit', async e => {
     e.preventDefault();
