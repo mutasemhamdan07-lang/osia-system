@@ -1097,6 +1097,80 @@ async function viewEnrollment(main, id) {
   };
 }
 
+// اسم البائع: يختاره المدير فقط، ولا يُطبع على الفاتورة
+const sellerField = sel => isAdmin() ? `<label>البائع (لا يظهر على الفاتورة)<select name="seller_id">${staffOpts(sel)}</select></label>` : '';
+
+/* حساب السعر: آخر ما كتبه المستخدم (المبلغ المطلوب أو نسبة الخصم) يبقى ثابتًا،
+   وتغيير السعر الأصلي أو البرنامج يعدّل الآخر فقط */
+function bindInvoicePrice(form, onChange = () => {}) {
+  const ps = $('select[name=program_id]', form), lp = $('input[name=list_price]', form), dc = $('input[name=disc]', form), ap = $('input[name=agreed_price]', form), box = $('.usdHint', form);
+  let keepPrice = ap.value !== '';
+  const setDisc = () => { dc.value = Number(lp.value) > 0 && ap.value !== '' ? Math.max(0, Math.round((1 - ap.value / lp.value) * 10000) / 100) : ''; };
+  const setPrice = () => { if (Number(lp.value) > 0 && dc.value !== '') ap.value = Math.round(lp.value * (1 - dc.value / 100) * 100) / 100; };
+  const done = () => { box.innerHTML = Number(ap.value) > 0 ? `المبلغ على الفاتورة: <b>${money(ap.value)}</b> دولار أمريكي (يعادل ${jodTxt(ap.value)} تقريبًا، للعلم فقط)` : 'كل المبالغ هنا بالدولار الأمريكي'; onChange(); };
+  const listChanged = () => { if (keepPrice) setDisc(); else setPrice(); done(); };
+  ps.onchange = () => { const pp = S.programs.find(x => x.id === ps.value); if (pp && pp.list_price_usd) { lp.value = pp.list_price_usd; listChanged(); } };
+  lp.oninput = listChanged;
+  dc.oninput = () => { keepPrice = dc.value === '' && ap.value !== ''; setPrice(); done(); };
+  ap.oninput = () => { keepPrice = ap.value !== ''; setDisc(); done(); };
+  if (keepPrice) setDisc();
+  done();
+}
+
+/* تعديل فاتورة صدرت: الطالب والبرنامج والمبلغ والدفعات والبائع. رقم الفاتورة وتاريخ إصدارها لا يتغيران */
+function editInvoiceForm(e, inst, paid) {
+  const l = e.leads || {}, r2 = n => Math.round(n * 100) / 100;
+  const rows = inst.length ? inst : [{ id: '', due_date: addDays(String(e.created_at).slice(0, 10), 30), amount: e.agreed_price }];
+  const many = rows.length > 1;
+  const form = modal('تعديل الفاتورة ' + e.invoice_no, `
+    <label>اسم الطالب *<input name="full_name" required value="${esc(l.full_name)}"></label>
+    <label>الهاتف / واتساب *<input name="phone" required dir="ltr" value="${esc(l.phone)}"></label>
+    <label>الدولة<input name="country" value="${esc(l.country)}"></label>
+    ${sellerField(e.seller_id)}
+    <label class="full">البرنامج *<select name="program_id" required>${programOpts(e.program_id)}</select></label>
+    <label>السعر الأصلي (دولار أمريكي $)<input type="number" step="any" min="0" name="list_price" value="${esc(e.list_price)}"></label>
+    <label>نسبة الخصم %<input type="number" step="any" min="0" max="100" name="disc"></label>
+    <label>المبلغ المطلوب (دولار أمريكي $) *<input type="number" step="any" min="0" name="agreed_price" required value="${esc(e.agreed_price)}"></label>
+    <label>نوع الخصم / المنحة<input name="scholarship" placeholder="اختياري" value="${esc(e.scholarship)}"></label>
+    <p class="usdHint muted full"></p>
+    ${rows.map((r, i) => `<label>${many ? `تاريخ الدفعة ${i + 1}` : 'تاريخ الاستحقاق'} *<input type="date" name="due_${i}" required value="${esc(r.due_date)}"></label>
+      ${many ? `<label>مبلغ الدفعة ${i + 1} ($) *<input type="number" step="any" min="0.01" name="amt_${i}" required value="${esc(r.amount)}"></label>` : ''}`).join('')}
+    ${paid > 0 ? `<p class="muted full">دفع الطالب ${money(paid)} من هذه الفاتورة، ولا تتغير دفعاته المسجلة بهذا التعديل.</p>` : ''}
+    <p class="muted full">رقم الفاتورة وتاريخ إصدارها لا يتغيران. بعد الحفظ نزّل ملف PDF من جديد، لأن الملف القديم لا يتحدث وحده.</p>`,
+  async f => {
+    const price = r2(Number(f.agreed_price)), list = r2(Number(f.list_price || price));
+    if (!(price > 0)) { toast('أدخل المبلغ المطلوب', true); return false; }
+    if (price < paid) { toast(`المبلغ المطلوب أقل مما دفعه الطالب (${money(paid)})`, true); return false; }
+    const amts = rows.map((r, i) => many ? r2(Number(f['amt_' + i])) : price);
+    const total = r2(amts.reduce((a, x) => a + x, 0));
+    if (total !== price) { toast(`مجموع الدفعات ${money(total)} ولا يساوي المبلغ المطلوب ${money(price)}`, true); return false; }
+    if (f.full_name !== l.full_name || f.phone !== l.phone || f.country !== (l.country || null)) {
+      const { error } = await sb.from('leads').update({ full_name: f.full_name, phone: f.phone, country: f.country }).eq('id', e.lead_id);
+      if (fail(error)) return false;
+    }
+    const up = { program_id: f.program_id, list_price: list, agreed_price: price, scholarship: f.scholarship };
+    if (isAdmin() && f.seller_id) up.seller_id = f.seller_id;
+    const { error } = await sb.from('enrollments').update(up).eq('id', e.id);
+    if (fail(error)) return false;
+    for (const [i, r] of rows.entries()) {
+      const v = { due_date: f['due_' + i], amount: amts[i] };
+      const res = r.id ? await sb.from('installments').update(v).eq('id', r.id) : await sb.from('installments').insert({ ...v, enrollment_id: e.id });
+      if (fail(res.error)) return false;
+    }
+    toast('تم تعديل الفاتورة ' + e.invoice_no);
+    route();
+  }, 'حفظ التعديل');
+  // عند تغيير المبلغ تتوزع الدفعات بنفس نسبها، ويمكن تعديلها يدويًا بعد ذلك
+  const ap = $('input[name=agreed_price]', form), base = rows.reduce((a, r) => a + Number(r.amount), 0);
+  let last = ap.value;
+  bindInvoicePrice(form, () => {
+    if (!many || ap.value === last || !(Number(ap.value) > 0)) return;
+    last = ap.value;
+    let left = Number(ap.value);
+    rows.forEach((r, i) => { const v = i === rows.length - 1 ? r2(left) : r2(ap.value * r.amount / base); left -= v; $(`input[name=amt_${i}]`, form).value = v; });
+  });
+}
+
 /* فاتورة جديدة مباشرة من بيانات الطالب (تنشئ الطالب والتسجيل والأقساط معًا) */
 function newInvoiceForm() {
   const form = modal('فاتورة جديدة', `
@@ -1105,15 +1179,17 @@ function newInvoiceForm() {
     <label>الدولة<input name="country"></label>
     <label>المصدر<select name="source">${opts(L.source, 'facebook')}</select></label>
     <label class="full">البرنامج *<select name="program_id" required>${programOpts(null)}</select></label>
-    <label>السعر الأصلي ($)<input type="number" step="any" min="0" name="list_price"></label>
+    <label>السعر الأصلي (دولار أمريكي $)<input type="number" step="any" min="0" name="list_price"></label>
     <label>نسبة الخصم %<input type="number" step="any" min="0" max="100" name="disc"></label>
-    <label>المبلغ المطلوب ($) *<input type="number" step="any" min="0" name="agreed_price" required></label>
+    <label>المبلغ المطلوب (دولار أمريكي $) *<input type="number" step="any" min="0" name="agreed_price" required></label>
     <label>نوع الخصم / المنحة<input name="scholarship" placeholder="اختياري"></label>
+    <p class="usdHint muted full"></p>
+    ${sellerField(S.me.id)}
     <label>عدد الدفعات<select name="parts"><option value="1">دفعة واحدة</option><option value="2">دفعتان</option></select></label>
     <label>تاريخ الاستحقاق (الدفعة الأولى)<input type="date" name="due1" value="${esc(addDays(today(), 30))}"></label>
     <label class="p2">مبلغ الدفعة الأولى ($)<input type="number" step="any" min="0" name="amount1" placeholder="تلقائي: النصف"></label>
     <label class="p2">تاريخ الدفعة الثانية<input type="date" name="due2" value="${esc(addDays(today(), 60))}"></label>
-    <p class="muted full">رقم الفاتورة يصدر تلقائيًا بالتسلسل بعد آخر فاتورة، ولا يمكن تكراره أو تعديله.</p>`,
+    <p class="muted full">رقم الفاتورة يصدر تلقائيًا بالتسلسل بعد آخر فاتورة، ولا يمكن تكراره أو تغييره.</p>`,
   async f => {
     const price = Number(f.agreed_price);
     if (!(price > 0)) { toast('أدخل المبلغ المطلوب', true); return false; }
@@ -1129,7 +1205,7 @@ function newInvoiceForm() {
       leadId = nl.id;
     }
     const { data: en, error } = await sb.from('enrollments').insert({
-      lead_id: leadId, program_id: f.program_id, seller_id: S.me.id,
+      lead_id: leadId, program_id: f.program_id, seller_id: (isAdmin() && f.seller_id) || S.me.id,
       list_price: Number(f.list_price || price), agreed_price: price, scholarship: f.scholarship
     }).select('id,invoice_no').single();
     if (fail(error)) return false;
@@ -1142,12 +1218,8 @@ function newInvoiceForm() {
     toast('تم إصدار الفاتورة ' + en.invoice_no);
     location.hash = '#/invoice/' + en.id;
   }, 'إصدار الفاتورة');
-  const ps = $('select[name=program_id]', form), lp = $('input[name=list_price]', form), dc = $('input[name=disc]', form), ap = $('input[name=agreed_price]', form), parts = $('select[name=parts]', form);
-  const r2 = n => Math.round(n * 100) / 100;
-  ps.onchange = () => { const pp = S.programs.find(x => x.id === ps.value); if (pp && pp.list_price_usd) { lp.value = pp.list_price_usd; if (dc.value) ap.value = r2(lp.value * (1 - dc.value / 100)); } };
-  dc.oninput = () => { if (lp.value && dc.value !== '') ap.value = r2(lp.value * (1 - dc.value / 100)); };
-  ap.oninput = () => { if (lp.value && ap.value) dc.value = Math.round((1 - ap.value / lp.value) * 100000) / 1000; };
-  lp.oninput = () => { if (dc.value !== '') ap.value = r2(lp.value * (1 - dc.value / 100)); };
+  bindInvoicePrice(form);
+  const parts = $('select[name=parts]', form);
   const tog = () => $$('.p2', form).forEach(x => { x.style.display = parts.value === '2' ? '' : 'none'; });
   parts.onchange = tog; tog();
 }
@@ -1218,10 +1290,12 @@ async function viewInvoice(main, id) {
 
   main.innerHTML = `<div class="actions no-print" style="margin-bottom:12px">
       <button class="btn primary" id="pdf">⬇ تنزيل PDF</button>
+      <button class="btn" id="editInv">✏️ تعديل الفاتورة</button>
       <button class="btn" id="print">🖨 طباعة</button>
       ${l.phone ? `<button class="btn wa" id="wa">إرسال الفاتورة PDF واتساب</button>` : ''}
       ${balance > 0 ? '<button class="btn green" id="payInv">✔ الطالب دفع — إصدار سند قبض</button>' : ''}
       <a class="btn" href="#/enrollment/${e.id}">رجوع</a></div>
+    <p class="no-print" id="invSeller">البائع: <b>${esc(staffName(e.seller_id) || '—')}</b> <span class="muted">(داخل النظام فقط، لا يظهر على فاتورة الطالب)</span></p>
     <p class="muted no-print" id="wahint">زر واتساب: على الهاتف تفتح قائمة المشاركة ومعها ملف الفاتورة، فاختر واتساب ثم الطالب. على الكمبيوتر يُنزَّل الملف وتُفتح محادثة الطالب، فاسحب الملف إلى المحادثة وأرسله.</p>
   <div class="iv" dir="ltr">
     <header class="iv-head">
@@ -1296,6 +1370,7 @@ async function viewInvoice(main, id) {
     </footer>
   </div>`;
   bindDocActions({ node: $('.iv'), fileName: `OSIA-${e.invoice_no}.pdf`, printTitle: pdfName, phone: l.phone, waText });
+  $('#editInv').onclick = () => editInvoiceForm(e, inst || [], paid);
   if ($('#payInv')) $('#payInv').onclick = () => paymentForm(e.id, b);
 }
 
