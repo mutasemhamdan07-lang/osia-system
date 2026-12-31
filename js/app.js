@@ -1321,13 +1321,24 @@ function embeddedFontCss() {
   })().catch(err => { console.error(err); fontCssP = null; return ''; });
 }
 
-async function makeInvoicePdf(node) {
+// الملف يُرسم دائمًا من نسخة بعرض A4 كامل (794px) خارج الشاشة، فيخرج نفسه من الموبايل والكمبيوتر
+async function makeInvoicePdf(source) {
+  const W = 794;
+  const box = document.createElement('div');
+  box.className = 'no-print';
+  box.style.cssText = `position:fixed;top:0;left:-10000px;width:${W}px;pointer-events:none`;
+  const node = source.cloneNode(true);
+  node.style.zoom = '1';
+  box.appendChild(node); document.body.appendChild(box);
+  try { return await renderPdf(node, W); } finally { box.remove(); }
+}
+async function renderPdf(node, W) {
   await Promise.all([
     loadScript('https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js'),
     loadScript('https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js'),
   ]);
   if (document.fonts && document.fonts.ready) await document.fonts.ready;
-  const W = 794, H = node.scrollHeight;
+  const H = node.scrollHeight;
   const fontEmbedCSS = await embeddedFontCss();
   const opts = { pixelRatio: 2, width: W, backgroundColor: '#ffffff', cacheBust: true, ...(fontEmbedCSS ? { fontEmbedCSS } : {}),
     style: { width: W + 'px', maxWidth: W + 'px', margin: '0', boxShadow: 'none' } };
@@ -2064,7 +2075,18 @@ async function viewAdminDaily(main) {
 /* ---------------------------------------------------------------------
    أدوات مشتركة لملفات PDF (الفاتورة وسند القبض): تنزيل، طباعة، واتساب
    --------------------------------------------------------------------- */
+// على الشاشات الضيقة تُصغَّر الورقة كاملة بدل أن تُقص أو يتغيّر ترتيبها
+function fitDoc(node) {
+  const fit = () => {
+    if (!node.isConnected) { removeEventListener('resize', fit); return; }
+    const cs = getComputedStyle(node.parentElement);
+    const room = node.parentElement.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    node.style.zoom = String(Math.min(1, room / 794));
+  };
+  addEventListener('resize', fit); fit();
+}
 function bindDocActions({ node, fileName, printTitle, phone, waText }) {
+  fitDoc(node);
   $('#print').onclick = () => {
     const t = document.title; document.title = printTitle;
     window.print(); setTimeout(() => { document.title = t; }, 1500);
