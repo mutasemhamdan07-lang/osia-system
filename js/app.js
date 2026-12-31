@@ -56,7 +56,7 @@ const canBrochure = () => S.me && ['admin', 'operations', 'designer'].includes(S
 const L = {
   status: { new: 'جديد', contacted: 'تم التواصل', interested: 'مهتم', waiting: 'قائمة انتظار', reserved: 'حجز مقعد', enrolled: 'مسجّل', not_interested: 'غير مهتم', lost: 'فُقد' },
   source: { facebook: 'فيسبوك', instagram: 'إنستغرام', whatsapp: 'واتساب', messenger: 'ماسنجر', referral: 'توصية', website: 'الموقع', other: 'أخرى' },
-  objection: { price: 'التكلفة', time: 'الوقت', content: 'المحتوى', trust: 'الثقة/الاعتماد', payment_method: 'طريقة الدفع', other: 'أخرى' },
+  objection: { price: 'التكلفة', time: 'الوقت', content: 'المحتوى', trust: 'الثقة/الاعتماد', payment_method: 'طريقة الدفع', later: 'يفكّر / لاحقًا', other: 'أخرى' },
   temperature: { hot: 'ساخن', warm: 'دافئ', cold: 'بارد' },
   channel: { whatsapp: 'واتساب', call: 'اتصال', messenger: 'ماسنجر', instagram: 'إنستغرام', other: 'أخرى' },
   method: { bank: 'حوالة بنكية', western_union: 'ويسترن يونيون', moneygram: 'موني غرام', paypal: 'PayPal', exchange: 'شركة صرافة', cash: 'نقدًا', other: 'أخرى' },
@@ -72,6 +72,8 @@ const badge = (map, v, cls) => v ? `<span class="badge b-${esc(cls || v)}">${esc
 const opts = (map, sel, empty) => (empty !== undefined ? `<option value="">${esc(empty)}</option>` : '') +
   Object.entries(map).map(([k, v]) => `<option value="${esc(k)}" ${k === sel ? 'selected' : ''}>${esc(v)}</option>`).join('');
 const progName = id => (S.programs.find(p => p.id === id) || {}).name_ar || '—';
+// الإدخال السريع يحفظ الرقم بلا اسم، فنعرض آخر أربعة أرقام بدل الاسم
+const leadName = r => (r && r.full_name) || (r && r.phone ? 'بلا اسم …' + String(r.phone).replace(/\D/g, '').slice(-4) : 'بلا اسم');
 const staffName = id => (S.staff.find(p => p.id === id) || {}).full_name || '—';
 const programOpts = (sel, empty = 'اختر البرنامج') => `<option value="">${esc(empty)}</option>` +
   ['diploma', 'course', 'workshop'].map(k => `<optgroup label="${L.kind[k]}">` +
@@ -236,15 +238,48 @@ const groupMin = () => Math.max(Number((S.settings || {}).group_min_deposit) || 
 const groupOK = b => Number((b || {}).paid || 0) >= groupMin();
 function fillTpl(key, vars) {
   let t = S.settings[key] || '';
+  if (vars.program === '—') vars = { ...vars, program: 'برامجنا' };   // لم تُحدَّد الدورة
   Object.entries(vars).forEach(([k, v]) => { t = t.split('{' + k + '}').join(v ?? ''); });
+  if ('name' in vars && !vars.name) t = t.replace(/ +([،,.!؟])/g, '$1').replace(/ {2,}/g, ' ');
   return t;
 }
 function waLink(phone, text) {
   const p = waPhone(phone);
-  return p ? `https://wa.me/${p}${text ? '?text=' + encodeURIComponent(text) : ''}` : '#';
+  if (!p) return '#';
+  const web = `https://wa.me/${p}${text ? '?text=' + encodeURIComponent(text) : ''}`;
+  const q = `send?phone=${p}${text ? '&text=' + encodeURIComponent(text) : ''}`;
+  const pref = waPref();
+  if (pref === 'web') return 'https://web.whatsapp.com/' + q;
+  if (pref === 'business' || pref === 'personal') {
+    if (DEVICE === 'android') return `intent://${q}#Intent;scheme=whatsapp;package=${pref === 'business' ? 'com.whatsapp.w4b' : 'com.whatsapp'};S.browser_fallback_url=${encodeURIComponent(web)};end`;
+    if (DEVICE === 'iphone') return (pref === 'business' ? 'whatsapp-smb://' : 'whatsapp-consumer://') + q;
+  }
+  return web;
 }
+/* أي تطبيق واتساب يفتحه هذا الجهاز؟ يُحفظ على الجهاز نفسه لكل موظف، لأن الهاتف والكمبيوتر مختلفان.
+   الموقع يختار التطبيق فقط، ولا يستطيع اختيار الرقم داخل التطبيق الواحد. */
+const DEVICE = /Android/i.test(navigator.userAgent) ? 'android'
+  : /iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) ? 'iphone' : 'pc';
+const WA_APPS = DEVICE === 'pc'
+  ? { auto: ['تلقائي', 'كما هو الآن: يسألك المتصفح أو يفتح برنامج واتساب المثبّت'], web: ['واتساب ويب', 'يفتح في المتصفح على الرقم المربوط بواتساب ويب في هذا الكمبيوتر'] }
+  : { auto: ['تلقائي', 'كما هو الآن: الهاتف يختار التطبيق'], business: ['واتساب للأعمال', 'التطبيق الذي شعاره حرف B'], personal: ['واتساب العادي', 'تطبيق واتساب الأخضر المعروف'] };
+const waKey = () => 'osiaWa:' + ((S.me || {}).id || '');
+function waPref() { try { const v = localStorage.getItem(waKey()); return WA_APPS[v] ? v : 'auto'; } catch (e) { return 'auto'; } }
+function waSettings() {
+  modal('أي واتساب تفتح أزرار النظام؟', `
+    <p class="full muted">الاختيار لهذا الجهاز فقط (${DEVICE === 'pc' ? 'كمبيوتر' : DEVICE === 'android' ? 'هاتف أندرويد' : 'آيفون'}). إذا كنت تستخدم النظام من جهاز آخر فاختر عليه أيضًا.</p>
+    <div class="full pick">${Object.entries(WA_APPS).map(([k, [t, d]]) => `<label class="pick-o"><input type="radio" name="wa" value="${k}" ${waPref() === k ? 'checked' : ''}><span><b>${t}</b><small>${d}</small></span></label>`).join('')}</div>
+    <p class="full muted">${DEVICE === 'pc' ? 'ليفتح على رقم العمل: اربط رقم العمل بواتساب ويب على هذا المتصفح، ثم اختر «واتساب ويب».' : 'إذا كان الرقمان داخل تطبيق واتساب واحد، فبدّل إلى رقم العمل من داخل واتساب قبل الضغط على الزر.'}</p>`,
+  async f => {
+    try { localStorage.setItem(waKey(), f.wa || 'auto'); } catch (e) { toast('المتصفح يمنع حفظ الاختيار', true); return false; }
+    toast('تم الحفظ. أزرار واتساب ستفتح: ' + WA_APPS[f.wa || 'auto'][0]);
+    route();
+  });
+}
+// روابط التطبيقات (غير https) لا تُفتح في تبويب جديد
+const waTarget = () => ['business', 'personal'].includes(waPref()) ? '' : 'target="_blank" rel="noopener"';
 const waBtn = (phone, text, label = 'واتساب') => phone ?
-  `<a class="btn wa sm" target="_blank" rel="noopener" href="${esc(waLink(phone, text))}">${esc(label)}</a>` : '';
+  `<a class="btn wa sm" ${waTarget()} href="${esc(waLink(phone, text))}">${esc(label)}</a>` : '';
 
 function table(cols, rows, onRowHref) {
   if (!rows.length) return '<div class="table-wrap"><div class="empty">لا توجد بيانات</div></div>';
@@ -359,10 +394,11 @@ function shell() {
         ? `<div class="sec">${esc(n.sec)}</div>`
         : `<a href="${n.h}">${n.i} ${esc(n.t)}</a>`).join('')}</nav>
       <div class="me">${esc(S.me.full_name)}<br><span class="muted" style="color:#b9c6d6">${esc(L.role[S.me.role])}</span><br>
-        <button class="btn sm" id="chpass">تغيير كلمة المرور</button> <button class="btn sm" id="logout">تسجيل الخروج</button></div>
+        ${isDesigner() ? '' : '<button class="btn sm" id="waSet">📱 إعداد واتساب</button> '}<button class="btn sm" id="chpass">تغيير كلمة المرور</button> <button class="btn sm" id="logout">تسجيل الخروج</button></div>
     </aside>
     <main class="main" id="main"></main></div>`;
   $('#logout').onclick = async () => { await sb.auth.signOut(); location.hash = ''; renderLogin(); };
+  if ($('#waSet')) $('#waSet').onclick = waSettings;
   $('#menuBtn').onclick = () => $('#sb').classList.toggle('open');
   $('#chpass').onclick = () => modal('تغيير كلمة المرور', `
     <label>كلمة المرور الجديدة (8 أحرف على الأقل)<input type="password" name="p1" required minlength="8" autocomplete="new-password"></label>
@@ -468,7 +504,7 @@ async function boot() {
 async function viewToday(main) {
   const t = today();
   const scope = sessionStorage.getItem('todayScope') || (S.me.role === 'sales' ? 'mine' : 'all');
-  let fq = sb.from('leads').select('id,full_name,phone,program_id,status,next_follow_up,follow_up_count,owner_id,objection')
+  let fq = sb.from('leads').select('*')
     .lte('next_follow_up', t).not('status', 'in', `(${CLOSED.join(',')})`).order('next_follow_up').limit(300);
   let nq = sb.from('leads').select('id,full_name,phone,program_id,source,created_at,owner_id').eq('status', 'new').order('created_at').limit(300);
   let uq = sb.from('leads').select('id,full_name,phone,program_id,status,next_follow_up,follow_up_count,owner_id')
@@ -512,6 +548,7 @@ async function viewToday(main) {
   main.innerHTML = `<div class="head"><h1>مهامي اليوم — ${esc(t)}</h1>
     <div class="actions"><select id="scope"><option value="mine">مهامي أنا</option><option value="all">كل الفريق</option>${S.staff.filter(p => p.active && p.id !== S.me.id && ['sales', 'operations'].includes(p.role)).map(p => `<option value="u:${p.id}">مهام ${esc(p.full_name)}</option>`).join('')}</select>
     ${isAdmin() ? '<button class="btn" id="newInv2">+ فاتورة جديدة</button>' : ''}
+    <button class="btn" id="qeOpen">⚡ إدخال سريع</button>
     <a class="btn primary" href="#/leads?new=1" id="addLead">+ طالب جديد</a></div></div>
     <div class="grid k4">
       <div class="kpi orange"><div class="n">${follow.length - late.length}</div><div class="l">متابعات مستحقة اليوم</div></div>
@@ -521,23 +558,24 @@ async function viewToday(main) {
     </div>
     ${handed.length ? `<div class="warn"><b>🔔 طلاب محوّلون ولم يُتصل بهم بعد — ${handed.length}</b> (اتصل خلال ساعة من التحويل، ثم سجّل متابعة ليختفي التنبيه)</div>
     ${table([
-      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(leadName(r))}</a>` },
       { t: 'البرنامج', f: r => esc(progName(r.program_id)) },
       { t: 'جابه', f: r => esc(staffName(r.referred_by)) },
       { t: 'حُوّل إلى', f: r => esc(staffName(r.owner_id)) },
       { t: 'منذ', f: r => `<span class="badge ${Date.now() - new Date(r.handed_at) > 3600e3 ? 'b-bad' : 'b-orange'}">${ago(r.handed_at)}</span>` },
       { t: 'من المسنجر', f: r => esc((r.handoff_note || '').slice(0, 80)) },
-      { t: '', f: r => waBtn(r.phone, fillTpl('wa_first_contact', { name: r.full_name, program: progName(r.program_id), seller: staffName(r.owner_id) })) }
+      { t: '', f: r => waBtn(r.phone, fillTpl('wa_first_contact', { name: r.full_name, program: progName(r.program_id), seller: staffName(r.owner_id) })) + quickBtns(r) }
     ], handed, r => '#/lead/' + r.id)}` : ''}
     <h2>المتابعات المستحقة</h2>
     ${table([
-      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(leadName(r))}</a>` },
       { t: 'البرنامج', f: r => esc(progName(r.program_id)) },
       { t: 'الحالة', f: r => badge(L.status, r.status) },
       { t: 'موعد المتابعة', f: r => `<span class="${r.next_follow_up < t ? 'badge b-bad' : ''}">${esc(r.next_follow_up)}</span>` },
-      { t: 'عدد المتابعات', num: true, f: r => r.follow_up_count },
+      { t: 'المتابعات', f: r => r.follow_up_count + (r.no_reply_count ? `<br><span class="badge b-orange">${r.no_reply_count} بلا رد</span>` : '') },
+      { t: 'لماذا لم يسجّل؟', f: r => esc(L.objection[r.objection] || '—') },
       { t: 'البائع', f: r => esc(staffName(r.owner_id)) },
-      { t: '', f: r => waBtn(r.phone, fillTpl('wa_follow_up', { name: r.full_name, program: progName(r.program_id), seller: S.me.full_name })) }
+      { t: '', f: r => waBtn(r.phone, fillTpl('wa_follow_up', { name: r.full_name, program: progName(r.program_id), seller: S.me.full_name })) + quickBtns(r) }
     ], follow, r => '#/lead/' + r.id)}
     ${csDue.length ? `<h2>🏢 متابعات الاستشارات المستحقة — ${csDue.length}</h2>
     ${table([
@@ -549,7 +587,7 @@ async function viewToday(main) {
     ], csDue, r => '#/consult/' + r.id)}` : ''}
     <h2>المتابعات القادمة (خلال 7 أيام) — ${upcoming.length}</h2>
     ${table([
-      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(leadName(r))}</a>` },
       { t: 'البرنامج', f: r => esc(progName(r.program_id)) },
       { t: 'الحالة', f: r => badge(L.status, r.status) },
       { t: 'موعد المتابعة', f: r => esc(r.next_follow_up) + (r.next_follow_up === addDays(t, 1) ? ' <span class="badge b-orange">غدًا</span>' : '') },
@@ -557,7 +595,7 @@ async function viewToday(main) {
     ], upcoming, r => '#/lead/' + r.id)}
     <h2>طلاب جدد بانتظار أول تواصل</h2>
     ${table([
-      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(leadName(r))}</a>` },
       { t: 'البرنامج', f: r => esc(progName(r.program_id)) },
       { t: 'المصدر', f: r => esc(L.source[r.source] || r.source) },
       { t: 'تاريخ الإضافة', f: r => esc(fdt(r.created_at)) },
@@ -594,6 +632,8 @@ async function viewToday(main) {
     ], unv.data || [])}` : ''}`;
   $('#scope').value = scope;
   $('#scope').onchange = e => { sessionStorage.setItem('todayScope', e.target.value); route(); };
+  $('#qeOpen').onclick = () => quickModal();
+  bindQuick(main, [...follow, ...handed]);
   $('#addLead').onclick = e => { e.preventDefault(); leadForm(); };
   if ($('#newInv2')) $('#newInv2').onclick = newInvoiceForm;
   $$('[data-verify]', main).forEach(b => b.onclick = async () => {
@@ -642,7 +682,7 @@ async function leadForm(lead = {}, after) {
       if (hto) { f.referred_by = S.me.id; f.owner_id = hto; f.handed_at = new Date().toISOString(); }
       if (!f.handoff_note) delete f.handoff_note;
       const { data: dup } = await sb.from('leads').select('id,full_name,owner_id').eq('phone', f.phone).limit(1);
-      if (dup && dup.length && !confirm(`هذا الرقم مسجّل مسبقًا باسم "${dup[0].full_name}" مع ${staffName(dup[0].owner_id)}. هل تريد إضافته مرة أخرى؟`)) return false;
+      if (dup && dup.length && !confirm(`هذا الرقم مسجّل مسبقًا باسم "${dup[0].full_name || 'بلا اسم'}" مع ${staffName(dup[0].owner_id)}. هل تريد إضافته مرة أخرى؟`)) return false;
       const { data, error } = await sb.from('leads').insert(f).select('id').single();
       if (fail(error)) return false;
       toast(hto ? 'تمت إضافة الطالب وتحويله إلى ' + staffName(hto) : 'تمت إضافة الطالب');
@@ -688,7 +728,7 @@ async function viewLeads(main) {
     rows = data;
     const t = today();
     $('#list').innerHTML = `<p class="muted">عدد النتائج: ${rows.length}</p>` + table([
-      { t: 'الاسم', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'الاسم', f: r => `<a href="#/lead/${r.id}">${esc(leadName(r))}</a>` },
       { t: 'الهاتف', f: r => `<span dir="ltr">${esc(r.phone)}</span>` },
       { t: 'الدولة', f: r => esc(r.country) },
       { t: 'البرنامج', f: r => esc(progName(r.program_id)) },
@@ -731,7 +771,7 @@ async function viewLead(main, id) {
   const pn = progName(lead.program_id);
   const vars = { name: lead.full_name, program: pn, seller: staffName(lead.owner_id) };
   const cohort = (cohorts || []).find(c => c.id === lead.cohort_id);
-  main.innerHTML = `<div class="head"><h1>${esc(lead.full_name)} ${badge(L.status, lead.status)}</h1>
+  main.innerHTML = `<div class="head"><h1>${esc(leadName(lead))} ${badge(L.status, lead.status)}</h1>
     <div class="actions">
       ${waBtn(lead.phone, fillTpl('wa_first_contact', vars), 'رسالة ترحيب')}
       ${waBtn(lead.phone, fillTpl('wa_follow_up', vars), 'رسالة متابعة')}
@@ -759,6 +799,8 @@ async function viewLead(main, id) {
       ${cohort ? '' : ''}
     </div>
     <div class="card"><h3>تسجيل متابعة جديدة</h3>
+      ${lead.status === 'enrolled' ? '' : `<div class="actions" style="margin-bottom:10px">${quickBtns(lead)}</div>
+      ${lead.no_reply_count ? `<p class="muted">${lead.status === 'lost' && lead.no_reply_count >= 2 ? 'خرج من قائمة المتابعة تلقائيًا بعد متابعتين بلا رد. إن عاد وتواصل، سجّل متابعة وغيّر حالته.' : `متابعات متتالية بلا رد: ${lead.no_reply_count} من 2`}</p>` : ''}`}
       <form class="f" id="fuForm">
         <label>وسيلة التواصل<select name="channel">${opts(L.channel, 'whatsapp')}</select></label>
         <label>الحالة بعد التواصل<select name="status">${opts(L.status, lead.status === 'new' ? 'contacted' : lead.status)}</select></label>
@@ -780,8 +822,12 @@ async function viewLead(main, id) {
   ${journey}`;
 
   $('#edit').onclick = () => leadForm(lead);
+  bindQuick(main, [lead]);
   if ($('#handoff')) $('#handoff').onclick = () => handoffForm(lead);
-  $('#enroll').onclick = () => enrollForm(lead, cohorts || []);
+  $('#enroll').onclick = () => {
+    if (!lead.full_name) { toast('اكتب اسم الطالب أولًا ليظهر على الفاتورة، ثم اضغط «تسجيل في برنامج»', true); return leadForm(lead); }
+    enrollForm(lead, cohorts || []);
+  };
   $('#cohortSel').onchange = async e => {
     const v = e.target.value || null;
     const upd = { cohort_id: v, updated_at: new Date().toISOString() };
@@ -1070,9 +1116,9 @@ function newInvoiceForm() {
     let leadId;
     const { data: found } = await sb.from('leads').select('id,full_name,country').eq('phone', f.phone).limit(1);
     if (found && found.length) {
-      if (!confirm(`هذا الرقم مسجّل باسم "${found[0].full_name}". هل تريد إصدار الفاتورة على نفس الطالب؟`)) return false;
+      if (!confirm(`هذا الرقم مسجّل باسم "${found[0].full_name || 'بلا اسم'}". هل تريد إصدار الفاتورة على نفس الطالب؟`)) return false;
       leadId = found[0].id;
-      await sb.from('leads').update({ status: 'reserved', program_id: f.program_id, country: found[0].country || f.country, updated_at: new Date().toISOString() }).eq('id', leadId);
+      await sb.from('leads').update({ status: 'reserved', program_id: f.program_id, full_name: found[0].full_name || f.full_name, country: found[0].country || f.country, updated_at: new Date().toISOString() }).eq('id', leadId);
     } else {
       const { data: nl, error: le } = await sb.from('leads').insert({ full_name: f.full_name, phone: f.phone, country: f.country, source: f.source, program_id: f.program_id, status: 'reserved' }).select('id').single();
       if (fail(le)) return false;
@@ -1605,35 +1651,193 @@ const CHAT_FOLLOW = ['interested', 'price', 'time', 'reserved', 'info', 'no_repl
 const CHAT_LEAD_STATUS = { interested: 'interested', price: 'interested', time: 'interested', reserved: 'reserved', info: 'contacted', no_reply: 'contacted', not_interested: 'not_interested' };
 const CHAT_SOURCE = { whatsapp: 'whatsapp', messenger: 'messenger', instagram: 'instagram', call: 'other', other: 'other' };
 
-async function linkChatToLead(f) {
+// تُرجع { id, owner_id, existed } أو null. الاعتراض يُمرَّر من الإدخال السريع
+async function linkChatToLead(f, reason) {
   const digits = String(f.phone || '').replace(/\D/g, '');
   if (digits.length < 7) return null;
   const tail = digits.slice(-9);
-  const { data: found } = await sb.from('leads').select('id,status,program_id,full_name,ad_account_id').ilike('phone', `%${tail}%`).order('created_at', { ascending: false }).limit(1);
+  const { data: found } = await sb.from('leads').select('id,status,program_id,full_name,ad_account_id,owner_id').ilike('phone', `%${tail}%`).order('created_at', { ascending: false }).limit(1);
   let lead = found && found[0];
+  const existed = !!lead;
   const status = CHAT_LEAD_STATUS[f.result];
-  const objection = f.result === 'price' ? 'price' : f.result === 'time' ? 'time' : null;
+  const objection = reason || (f.result === 'price' ? 'price' : f.result === 'time' ? 'time' : null);
   if (!lead) {
     if (!CHAT_FOLLOW.includes(f.result)) return null;
     const ins = { full_name: f.contact_name, phone: f.phone, program_id: f.program_id, source: CHAT_SOURCE[f.channel] || 'other', status: status || 'contacted', owner_id: S.me.id, ad_account_id: f.ad_account_id };
     if (objection) ins.objection = objection;
-    const { data, error } = await sb.from('leads').insert(ins).select('id').single();
+    const { data, error } = await sb.from('leads').insert(ins).select('id,owner_id').single();
     if (error) { console.error(error); return null; }
     lead = data;
   } else {
     const patch = {};
-    if (status && !['enrolled'].includes(lead.status) && !(lead.status === 'reserved' && status !== 'not_interested')) patch.status = status;
+    const back = ['lost', 'not_interested'].includes(lead.status);   // عاد بعد أن خرج من المتابعة
+    if (status && lead.status !== 'enrolled' && !(['reserved', 'waiting'].includes(lead.status) && !['not_interested', 'reserved'].includes(status))
+      && (f.result !== 'no_reply' || back || lead.status === 'new')) patch.status = status;
     if (objection) patch.objection = objection;
     if (!lead.program_id && f.program_id) patch.program_id = f.program_id;
     if (!lead.ad_account_id && f.ad_account_id) patch.ad_account_id = f.ad_account_id;
     if (!lead.full_name && f.contact_name) patch.full_name = f.contact_name;
     if (Object.keys(patch).length) await sb.from('leads').update(patch).eq('id', lead.id);
   }
-  await sb.from('follow_ups').insert({
-    lead_id: lead.id, channel: f.channel, result: CHAT_RESULT[f.result], notes: f.notes,
-    next_follow_up: f.result === 'not_interested' ? null : f.next_follow_up
+  const { error: fe } = await sb.from('follow_ups').insert({
+    lead_id: lead.id, channel: f.channel, result: reason ? 'ردّ ولم يسجّل: ' + L.objection[reason] : CHAT_RESULT[f.result], notes: f.notes,
+    next_follow_up: f.result === 'not_interested' ? null : f.next_follow_up,
+    // أول رسالة من طالب جديد ليست متابعة، فلا تُحسب من المتابعتين بلا رد
+    no_reply: existed && f.result === 'no_reply'
   });
-  return lead.id;
+  if (fe) { fail(fe); return null; }
+  return { id: lead.id, owner_id: lead.owner_id, existed, enrolled: lead.status === 'enrolled' };
+}
+
+/* ---------------------------------------------------------------------
+   ⚡ الإدخال السريع: الرقم والدورة والنتيجة فقط، وعدّاد بضغطة لمن سأل واختفى
+   --------------------------------------------------------------------- */
+const sumN = rows => (rows || []).reduce((a, r) => a + Number(r.n || 0), 0);
+const REMIND = { 7: 'بعد أسبوع', 14: 'بعد أسبوعين', 30: 'بعد شهر' };
+const reasonBtns = attr => Object.entries(L.objection).map(([k, v]) => `<button type="button" class="chip" ${attr}="${k}">${esc(v)}</button>`).join('');
+const remindSel = `<label>ذكّرني به<select name="remind">${opts(REMIND, '14')}</select></label>`;
+
+// زرّان بجانب كل طالب في قائمة المتابعة
+const quickBtns = r => ` <button type="button" class="btn sm" data-qn="${r.id}">📵 لم يرد</button> <button type="button" class="btn sm" data-qr="${r.id}">💬 ردّ ولم يسجّل</button>`;
+function bindQuick(root, rows) {
+  const find = id => rows.find(r => r.id === id);
+  $$('[data-qn]', root).forEach(b => b.onclick = async () => {
+    const r = find(b.dataset.qn);
+    b.disabled = true;
+    const { error } = await sb.from('follow_ups').insert({ lead_id: r.id, channel: 'whatsapp', result: 'لم يرد على المتابعة', next_follow_up: addDays(today(), 2), no_reply: true });
+    if (fail(error)) { b.disabled = false; return; }
+    const { data: l } = await sb.from('leads').select('status,no_reply_count').eq('id', r.id).single();
+    toast(l && l.status === 'lost' ? `${leadName(r)}: متابعتان بلا رد، خرج من قائمة المتابعة` : `${leadName(r)}: لم يرد. سيظهر للمتابعة بعد يومين`);
+    route();
+  });
+  $$('[data-qr]', root).forEach(b => b.onclick = () => reasonForm(find(b.dataset.qr)));
+}
+function reasonForm(lead) {
+  const form = modal('لماذا لم يسجّل؟ — ' + leadName(lead), `
+    <div class="full chips">${reasonBtns('data-why')}</div><input type="hidden" name="why">
+    ${remindSel}
+    <label>ماذا قال؟ (اختياري)<input name="notes"></label>
+    <p class="muted full">الضغط على السبب يحفظ مباشرة. لتغيير موعد التذكير أو كتابة ملاحظة، افعل ذلك قبل اختيار السبب.</p>`,
+  async f => {
+    if (!f.why) { toast('اختر السبب', true); return false; }
+    const { error } = await sb.from('follow_ups').insert({ lead_id: lead.id, channel: 'whatsapp', result: 'ردّ ولم يسجّل: ' + L.objection[f.why], notes: f.notes, next_follow_up: addDays(today(), Number(f.remind)) });
+    if (fail(error)) return false;
+    const upd = { objection: f.why, updated_at: new Date().toISOString() };
+    if (f.notes) upd.objection_details = f.notes;
+    if (!['waiting', 'reserved', 'enrolled'].includes(lead.status)) upd.status = 'interested';
+    const { error: e2 } = await sb.from('leads').update(upd).eq('id', lead.id);
+    if (fail(e2)) return false;
+    toast(`حُفظ السبب، وسيذكّرك النظام ${REMIND[f.remind]}`);
+    route();
+  });
+  $$('[data-why]', form).forEach(b => b.onclick = () => { form.elements.why.value = b.dataset.why; form.requestSubmit(); });
+  $('button[type=submit]', form).style.display = 'none';
+}
+
+const QE = {
+  interested: { t: '🙂 مهتم', days: 1 }, reserved: { t: '🪑 حجز مقعد', days: 1 }, reason: { t: '💬 ردّ ولم يسجّل', days: 14 },
+  no_reply: { t: '📵 لم يرد', days: 2 }, not_interested: { t: '🚫 غير مهتم', days: 0 }
+};
+const lastProg = v => { try { if (v !== undefined) sessionStorage.setItem('qeProg', v || ''); return sessionStorage.getItem('qeProg') || ''; } catch (e) { return ''; } };
+
+function quickModal() {
+  const form = modal('إدخال سريع', '<div class="full" id="qeIn"></div>', async () => {}, 'إغلاق');
+  $('.foot [data-close]', form).remove();
+  // الصفحة خلف النافذة تُحدَّث عند الإغلاق فقط، حتى لا ينقطع الإدخال
+  let dirty = false;
+  const bg = form.closest('.modal-bg');
+  new MutationObserver((_, o) => { if (!bg.isConnected) { o.disconnect(); if (dirty) route(); } }).observe(document.body, { childList: true });
+  // نموذج الإدخال داخل النافذة مستقل، فننقله خارج نموذج النافذة
+  const box = $('#qeIn', form);
+  form.before(box);
+  quickCard(box, () => { dirty = true; });
+}
+
+async function quickCard(box, onSaved) {
+  const { data: cnt, error } = await sb.from('inquiry_counts').select('program_id,n,log_date').eq('staff_id', S.me.id).gte('log_date', addDays(today(), -14)).limit(2000);
+  if (!box.isConnected) return;
+  if (error) console.error(error);
+  // الدورات الظاهرة في العدّاد: ما عدّه الموظف خلال آخر أسبوعين، الأكثر أولًا
+  const tot = {}, now = {};
+  (cnt || []).forEach(c => { const k = c.program_id || ''; tot[k] = (tot[k] || 0) + c.n; if (c.log_date === today()) now[k] = c.n; });
+  const known = id => S.programs.some(p => p.id === id);
+  let ids = Object.keys(tot).filter(k => k && known(k) && (tot[k] > 0)).sort((a, b) => tot[b] - tot[a]).slice(0, 8);
+  Object.keys(now).forEach(k => { if (k && known(k) && now[k] > 0 && !ids.includes(k)) ids.push(k); });
+
+  box.innerHTML = `<div class="grid c2 qe">
+    <div class="card"><h3>⚡ إدخال سريع: من ردّ علينا</h3>
+      <form class="f" id="qeF">
+        <label class="full">رقم الهاتف / واتساب *<input name="phone" type="tel" dir="ltr" autocomplete="off" placeholder="+962 7..."></label>
+        <label class="full">الدورة / الدبلوم<select name="program_id">${programOpts(lastProg(), '— غير محدد —')}</select></label>
+        <div class="full"><div class="muted">النتيجة (الضغط عليها يحفظ)</div>
+          <div class="chips" id="qeRes">${Object.entries(QE).map(([k, o]) => `<button type="button" class="chip" data-res="${k}">${o.t}</button>`).join('')}</div></div>
+        <div class="full" id="qeWhy" hidden><div class="muted">لماذا لم يسجّل؟ (الضغط على السبب يحفظ)</div>
+          <div class="chips">${reasonBtns('data-qwhy')}</div><div style="margin-top:8px">${remindSel}</div></div>
+        <details class="full"><summary>بيانات إضافية (اختيارية)</summary><div class="f2">
+          <label>الاسم<input name="contact_name"></label>
+          <label>القناة<select name="channel">${opts(L.channel, 'whatsapp')}</select></label>
+          <label>ملاحظة<input name="notes"></label></div></details>
+      </form></div>
+    <div class="card"><h3>👻 سألوا عن التفاصيل أو السعر واختفوا</h3>
+      <p class="muted">بلا اسم ولا رقم: اضغط + مرة عن كل شخص. مجموع اليوم: <b id="qeT"></b></p>
+      <div id="qeC"></div>
+      <label style="margin-top:10px">دورة أخرى<select id="qeAdd">${programOpts('', 'اختر دورة لإضافتها إلى العدّاد')}</select></label></div></div>`;
+
+  // --- العدّاد ---
+  const draw = () => {
+    $('#qeT', box).textContent = Object.values(now).reduce((a, b) => a + b, 0);
+    $('#qeC', box).innerHTML = [...ids, ''].map(k => `<div class="cnt"><span class="cnt-t">${esc(k ? progName(k) : 'دورة غير محددة')}</span>
+      <button type="button" class="cnt-m" data-cm="${k}" ${now[k] ? '' : 'disabled'} aria-label="إنقاص">−</button><b class="cnt-n">${now[k] || 0}</b>
+      <button type="button" class="cnt-p" data-cp="${k}" aria-label="زيادة">+</button></div>`).join('');
+    $$('[data-cp]', box).forEach(b => b.onclick = () => bump(b.dataset.cp, 1));
+    $$('[data-cm]', box).forEach(b => b.onclick = () => bump(b.dataset.cm, -1));
+  };
+  // الضغطات السريعة تُرسل بالترتيب، والرقم يتغير فورًا ثم يُصحَّح من القاعدة
+  let queue = Promise.resolve(), pending = 0;
+  const shift = (k, d) => { now[k] = Math.max(0, (now[k] || 0) + d); const a = $('#askedN'); if (a && S.myDaily && S.myDaily.from <= today() && S.myDaily.to >= today()) a.textContent = Math.max(0, Number(a.textContent) + d); draw(); };
+  const bump = (k, d) => {
+    shift(k, d); pending++;
+    queue = queue.then(async () => {
+      const { data, error } = await sb.rpc('bump_inquiry', { p_program: k || null, p_delta: d });
+      pending--;
+      if (fail(error)) return shift(k, -d);
+      if (!pending && data !== now[k]) { now[k] = data; draw(); }
+    });
+  };
+  draw();
+  $('#qeAdd', box).onchange = e => { const v = e.target.value; e.target.value = ''; if (!v) return; if (!ids.includes(v)) ids.push(v); bump(v, 1); };
+
+  // --- من ردّ علينا ---
+  const form = $('#qeF', box);
+  progPicker(form);
+  form.addEventListener('submit', e => e.preventDefault());
+  const save = async (res, why) => {
+    const f = formData(form);
+    if (String(f.phone || '').replace(/\D/g, '').length < 7) { toast('اكتب رقم الهاتف أولًا', true); form.elements.phone.focus(); return; }
+    const days = res === 'reason' ? Number(f.remind) : QE[res].days;
+    const row = { phone: f.phone, program_id: f.program_id, contact_name: f.contact_name, channel: f.channel, notes: f.notes, log_date: today(),
+      result: res !== 'reason' ? res : ['price', 'time'].includes(why) ? why : 'interested', next_follow_up: days ? addDays(today(), days) : null };
+    const btns = $$('.chip', form); btns.forEach(b => { b.disabled = true; });
+    try {
+      const l = await linkChatToLead(row, why);
+      if (!l && CHAT_FOLLOW.includes(row.result)) return toast('لم يُحفظ. حاول مرة أخرى', true);
+      const { error } = await sb.from('chat_logs').insert({ ...row, lead_id: l ? l.id : null });
+      if (fail(error)) return;
+      lastProg(f.program_id);
+      toast(l && l.enrolled ? 'تم الحفظ في ملفه. هذا الطالب مسجّل في برنامج من قبل، فلا يظهر في قائمة المتابعة'
+        : l && l.existed && l.owner_id && l.owner_id !== S.me.id ? `تم الحفظ. هذا الرقم مسجّل من قبل مع ${staffName(l.owner_id)}، فأُضيفت المتابعة إلى ملفه` : days ? `تم الحفظ. موعد المتابعة ${row.next_follow_up}` : 'تم الحفظ');
+      ['phone', 'contact_name', 'notes'].forEach(n => { form.elements[n].value = ''; });
+      $('#qeWhy', box).hidden = true; $$('.chip.on', form).forEach(b => b.classList.remove('on'));
+      form.elements.phone.focus();
+      onSaved();
+    } finally { btns.forEach(b => { b.disabled = false; }); }
+  };
+  $$('[data-res]', form).forEach(b => b.onclick = () => {
+    const isWhy = b.dataset.res === 'reason';
+    $('#qeWhy', box).hidden = !isWhy; b.classList.toggle('on', isWhy);
+    if (!isWhy) save(b.dataset.res);
+  });
+  $$('[data-qwhy]', form).forEach(b => b.onclick = () => save('reason', b.dataset.qwhy));
 }
 
 async function chatForm(c, onDone) {
@@ -1655,7 +1859,7 @@ async function chatForm(c, onDone) {
     const again = f.again; delete f.again;
     if (isNew) {
       if (CHAT_FOLLOW.includes(f.result) && !f.phone && !confirm('لم تكتب رقم الهاتف، لذلك لن يُضاف الطالب إلى المتابعات. هل تريد الحفظ هكذا؟')) return false;
-      if (f.phone) f.lead_id = await linkChatToLead(f);
+      if (f.phone) f.lead_id = ((await linkChatToLead(f)) || {}).id || null;
       f.ad_account_id = f.ad_account_id || null;
       if (!CHAT_FOLLOW.includes(f.result)) f.next_follow_up = null;
     }
@@ -1674,7 +1878,7 @@ async function chatForm(c, onDone) {
   return form;
 }
 
-function chatSummary(rows) {
+function chatSummary(rows, asked = 0) {
   const n = k => rows.filter(r => r.result === k).length;
   const good = n('registered') + n('reserved');
   return `<div class="grid k4" style="margin-bottom:12px">
@@ -1682,6 +1886,7 @@ function chatSummary(rows) {
       <div class="kpi green"><div class="n">${good}</div><div class="l">سجّل أو حجز</div></div>
       <div class="kpi orange"><div class="n">${n('interested')}</div><div class="l">مهتم يحتاج متابعة</div></div>
       <div class="kpi"><div class="n">${rows.length ? Math.round(good * 100 / rows.length) : 0}%</div><div class="l">نسبة التحويل</div></div>
+      <div class="kpi"><div class="n" id="askedN">${asked}</div><div class="l">سألوا واختفوا (من العدّاد، خارج النسبة)</div></div>
     </div>
     <div class="table-wrap" style="margin-bottom:12px"><table><thead><tr>${Object.values(CHAT_RESULT).map(v => `<th class="num">${esc(v)}</th>`).join('')}</tr></thead>
       <tbody><tr>${Object.keys(CHAT_RESULT).map(k => `<td class="num">${n(k)}</td>`).join('')}</tr></tbody></table></div>`;
@@ -1712,25 +1917,32 @@ function bindChatRows(main, rows) {
 // صفحة الموظف: تقريري اليومي (يرى محادثاته فقط)
 async function viewMyDaily(main) {
   const F = S.myDaily || (S.myDaily = { from: today(), to: today() });
-  const { data: rows, error } = await sb.from('chat_logs').select('*').eq('staff_id', S.me.id)
-    .gte('log_date', F.from).lte('log_date', F.to).order('created_at', { ascending: false }).limit(1000);
+  const load = () => Promise.all([
+    sb.from('chat_logs').select('*').eq('staff_id', S.me.id)
+      .gte('log_date', F.from).lte('log_date', F.to).order('created_at', { ascending: false }).limit(1000),
+    sb.from('inquiry_counts').select('program_id,n').eq('staff_id', S.me.id).gte('log_date', F.from).lte('log_date', F.to).limit(5000)
+  ]);
+  const [{ data: rows, error }, { data: cnt }] = await load();
   if (error) { main.innerHTML = `<div class="warn">التقرير اليومي غير مفعّل بعد في قاعدة البيانات (ملف supabase/04_chat_reports.sql).<br><small>${esc(error.message)}</small></div>`; return; }
-  main.innerHTML = `<div class="head"><h1>تقريري اليومي</h1><button class="btn primary" id="addChat">+ محادثة رددت عليها</button></div>
+  main.innerHTML = `<div class="head"><h1>تقريري اليومي</h1><button class="btn" id="addChat">+ محادثة بكل البيانات</button></div>
+    <div id="qeBox"></div>
     <div class="filters">
       <label>من <input type="date" id="dFrom" value="${esc(F.from)}"></label>
       <label>إلى <input type="date" id="dTo" value="${esc(F.to)}"></label>
       <button class="btn sm" id="dToday">اليوم</button><button class="btn sm" id="dYest">أمس</button>
     </div>
     <p class="muted">سجّل كل محادثة ترد عليها ونتيجتها. هذا التقرير تراه أنت والإدارة فقط، ولا يراه باقي الموظفين.</p>
-    ${chatSummary(rows)}
-    ${chatTable(rows, false)}`;
+    <div id="dList"></div>`;
+  const draw = (rs, c) => { $('#dList').innerHTML = chatSummary(rs, sumN(c)) + chatTable(rs, false); bindChatRows(main, rs); };
+  draw(rows, cnt);
+  // بعد كل إدخال سريع يُحدَّث الجدول وحده، فيبقى المؤشر في خانة الرقم
+  await quickCard($('#qeBox'), async () => { const [a, b] = await load(); if (!a.error && $('#dList')) draw(a.data, b.data); });
   const set = (a, b) => { F.from = a; F.to = b; route(); };
   $('#dFrom').onchange = e => set(e.target.value || today(), F.to < e.target.value ? e.target.value : F.to);
   $('#dTo').onchange = e => set(F.from, e.target.value || today());
   $('#dToday').onclick = () => set(today(), today());
   $('#dYest').onclick = () => { const y = addDays(today(), -1); set(y, y); };
   $('#addChat').onclick = () => chatForm({}, route);
-  bindChatRows(main, rows);
 }
 
 // صفحة الإدارة: تقارير كل الموظفين
@@ -1778,7 +1990,7 @@ async function viewHandoffs(main) {
       { t: 'سجّلوا', num: true, f: r => r.enrolled },
       { t: 'نسبة الإغلاق', num: true, f: r => pct(r.enrolled, r.n) }
     ], group('owner_id')) + `<h2>كل التحويلات — ${rows.length}</h2>` + table([
-      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(leadName(r))}</a>` },
       { t: 'البرنامج', f: r => esc(progName(r.program_id)) },
       { t: 'جابه', f: r => esc(staffName(r.referred_by)) },
       { t: 'البائع', f: r => esc(staffName(r.owner_id)) },
@@ -1796,15 +2008,19 @@ async function viewAdminDaily(main) {
   const F = S.admDaily || (S.admDaily = { from: today(), to: today(), staff: '' });
   let q = sb.from('chat_logs').select('*').gte('log_date', F.from).lte('log_date', F.to);
   if (F.staff) q = q.eq('staff_id', F.staff);
-  const { data: rows, error } = await q.order('created_at', { ascending: false }).limit(3000);
+  let iq = sb.from('inquiry_counts').select('staff_id,program_id,n').gte('log_date', F.from).lte('log_date', F.to).gt('n', 0);
+  if (F.staff) iq = iq.eq('staff_id', F.staff);
+  const [{ data: rows, error }, { data: cntD }] = await Promise.all([q.order('created_at', { ascending: false }).limit(3000), iq.limit(10000)]);
+  const cnt = cntD || [], asked = {};
+  cnt.forEach(c => { const k = c.program_id || '-'; asked[k] = (asked[k] || 0) + c.n; });
   if (error) { main.innerHTML = `<div class="warn">التقرير اليومي غير مفعّل بعد في قاعدة البيانات (ملف supabase/04_chat_reports.sql).<br><small>${esc(error.message)}</small></div>`; return; }
-  const ids = [...new Set([...S.staff.filter(s => s.active && s.role === 'sales').map(s => s.id), ...rows.map(r => r.staff_id)])]
+  const ids = [...new Set([...S.staff.filter(s => s.active && s.role === 'sales').map(s => s.id), ...rows.map(r => r.staff_id), ...cnt.map(c => c.staff_id)])]
     .filter(id => !F.staff || id === F.staff);
   const per = ids.map(id => {
     const mine = rows.filter(r => r.staff_id === id);
     const n = k => mine.filter(r => r.result === k).length;
-    return { id, total: mine.length, good: n('registered') + n('reserved'), n };
-  }).sort((a, b) => b.total - a.total);
+    return { id, total: mine.length, good: n('registered') + n('reserved'), n, asked: sumN(cnt.filter(c => c.staff_id === id)) };
+  }).sort((a, b) => b.total - a.total || b.asked - a.asked);
   main.innerHTML = `<div class="head"><h1>التقارير اليومية للمبيعات</h1></div>
     <div class="filters">
       <label>من <input type="date" id="dFrom" value="${esc(F.from)}"></label>
@@ -1812,15 +2028,21 @@ async function viewAdminDaily(main) {
       <button class="btn sm" id="dToday">اليوم</button><button class="btn sm" id="dYest">أمس</button><button class="btn sm" id="dWeek">آخر 7 أيام</button>
       <select id="dStaff">${staffOpts(F.staff, 'كل الموظفين')}</select>
     </div>
-    ${chatSummary(rows)}
+    ${chatSummary(rows, sumN(cnt))}
     <h2>حسب الموظف</h2>
     ${table([
       { t: 'الموظف', f: r => `<b>${esc(staffName(r.id))}</b>` },
-      { t: 'المحادثات', num: true, f: r => r.total || '<span class="badge b-bad">0 لم يسجّل</span>' },
+      { t: 'المحادثات', num: true, f: r => r.total || (r.asked ? 0 : '<span class="badge b-bad">0 لم يسجّل</span>') },
+      { t: 'سألوا واختفوا', num: true, f: r => r.asked || '' },
       ...Object.keys(CHAT_RESULT).map(k => ({ t: CHAT_RESULT[k], num: true, f: r => r.n(k) || '' })),
       { t: 'التحويل', num: true, f: r => r.total ? Math.round(r.good * 100 / r.total) + '%' : '—' },
       { t: '', f: r => `<button class="btn sm" data-only="${r.id}">التفاصيل</button>` }
     ], per)}
+    ${cnt.length ? `<h2>سألوا عن التفاصيل أو السعر واختفوا، حسب الدورة</h2>
+    ${table([
+      { t: 'الدورة', f: r => esc(r[0] === '-' ? 'غير محددة' : progName(r[0])) },
+      { t: 'العدد', num: true, f: r => r[1] }
+    ], Object.entries(asked).sort((a, b) => b[1] - a[1]))}` : ''}
     <h2>كل المحادثات (${rows.length})</h2>
     ${chatTable(rows, true)}`;
   const set = (a, b) => { F.from = a; F.to = b; route(); };
@@ -1868,7 +2090,7 @@ function bindDocActions({ node, fileName, printTitle, phone, waText }) {
       }
       saveBlob(blob, fileName);
       const url = waLink(phone, waText);
-      if (win) win.location.href = url; else window.open(url, '_blank');
+      if (win) win.location.href = url; else if (/^https:/.test(url)) window.open(url, '_blank'); else location.href = url;
       toast(`نُزّل الملف ${fileName}. اسحبه إلى محادثة الطالب في واتساب وأرسله.`);
     }).catch(() => {});
   };
@@ -2123,8 +2345,9 @@ function certStudentForm(body) {
     <label class="full">ملاحظات<textarea name="notes"></textarea></label>`,
   async f => {
     const digits = String(f.phone).replace(/\D/g, '');
-    const { data: found } = await sb.from('leads').select('id').ilike('phone', `%${digits.slice(-9)}%`).limit(1);
+    const { data: found } = await sb.from('leads').select('id,full_name').ilike('phone', `%${digits.slice(-9)}%`).limit(1);
     let leadId = found && found[0] && found[0].id;
+    if (leadId && !found[0].full_name) await sb.from('leads').update({ full_name: f.full_name }).eq('id', leadId);
     if (!leadId) {
       const { data, error } = await sb.from('leads').insert({ full_name: f.full_name, phone: f.phone, country: f.country, program_id: f.program_id, status: 'enrolled', source: 'other', owner_id: S.me.id, notes: f.name_en ? 'الاسم بالإنجليزية: ' + f.name_en : null }).select('id').single();
       if (fail(error)) return false;
@@ -3586,7 +3809,7 @@ async function viewCohort(main, id) {
     ], ens || [], r => '#/enrollment/' + r.enrollment_id)}
     <h2>قائمة الانتظار لهذه الدفعة</h2>
     ${table([
-      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(leadName(r))}</a>` },
       { t: 'الحالة', f: r => badge(L.status, r.status) },
       { t: 'البائع', f: r => esc(staffName(r.owner_id)) },
       { t: 'المتابعة القادمة', f: r => esc(r.next_follow_up || '—') },
@@ -3594,7 +3817,7 @@ async function viewCohort(main, id) {
     ], waiting || [], r => '#/lead/' + r.id)}
     <h2>مهتمون بنفس البرنامج غير مرتبطين بدفعة</h2>
     ${table([
-      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(r.full_name)}</a>` },
+      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}">${esc(leadName(r))}</a>` },
       { t: 'الحالة', f: r => badge(L.status, r.status) },
       { t: 'البائع', f: r => esc(staffName(r.owner_id)) },
       { t: 'أُضيف', f: r => esc(fdate(r.created_at)) },
@@ -4269,7 +4492,7 @@ async function viewConsultAccount(main, id) {
     <p style="white-space:pre-wrap" id="msgTxt">${esc(msg)}</p>
     <div class="actions"><button class="btn" id="cpy">📋 نسخ</button>
       ${a.email ? `<a class="btn" href="mailto:${esc(a.email)}?subject=${encodeURIComponent('OSIA International Consultancy')}&body=${encodeURIComponent(msg)}">✉️ بريد</a>` : ''}
-      ${phoneDigits ? `<a class="btn green" target="_blank" rel="noopener" href="https://wa.me/${phoneDigits}?text=${encodeURIComponent(msg)}">واتساب</a>` : ''}</div></div>`}
+      ${phoneDigits ? `<a class="btn green" ${waTarget()} href="${esc(waLink('+' + phoneDigits, msg))}">واتساب</a>` : ''}</div></div>`}
   <h2>سجل التواصل (${(acts || []).length})</h2>
   ${table([
     { t: 'التاريخ', f: r => esc(fdt(r.created_at)) },
@@ -4497,7 +4720,7 @@ async function viewHanded(main) {
       <div class="kpi"><div class="n">${all.length - pend.length}</div><div class="l">تم التواصل معهم</div></div>
       <div class="kpi green"><div class="n">${enrolled}</div><div class="l">سجّلوا</div></div></div>
     ${table([
-      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}"><b>${esc(r.full_name)}</b></a>` },
+      { t: 'الطالب', f: r => `<a href="#/lead/${r.id}"><b>${esc(leadName(r))}</b></a>` },
       { t: 'الهاتف', f: r => `<span dir="ltr">${esc(r.phone || '')}</span> ${r.phone ? waBtn(r.phone, '', 'واتساب') : ''}` },
       { t: 'البرنامج', f: r => esc(r.program_id ? progName(r.program_id) : '—') },
       { t: 'من حوّله', f: r => esc(r.referred_by ? staffName(r.referred_by) : '—') },
@@ -4662,12 +4885,13 @@ function weeklyNudge(main) {
 const wkRange = end => ({ from: addDays(end, -6), to: end });
 const tsFrom = d => d + 'T00:00:00+03:00', tsTo = d => d + 'T23:59:59+03:00';
 async function weekData(from, to) {
-  const [ld, en, py, fuAll, ch] = await Promise.all([
+  const [ld, en, py, fuAll, ch, iq] = await Promise.all([
     sb.from('leads').select('id,owner_id,source,program_id,status,objection,created_at,handed_at,last_contact_at').gte('created_at', tsFrom(from)).lte('created_at', tsTo(to)).limit(5000),
     sb.from('enrollments').select('id,seller_id,program_id,agreed_price,invoice_no,created_at,status').gte('created_at', tsFrom(from)).lte('created_at', tsTo(to)).limit(5000),
     sb.from('payments').select('id,amount,verified,paid_at,enrollment_id').gte('paid_at', from).lte('paid_at', to).limit(5000),
     sb.from('follow_ups').select('lead_id,created_at').gte('created_at', tsFrom(from)).lte('created_at', tsTo(addDays(to, 7))).limit(20000),
-    sb.from('chat_logs').select('staff_id,result').gte('log_date', from).lte('log_date', to).limit(20000)
+    sb.from('chat_logs').select('staff_id,result').gte('log_date', from).lte('log_date', to).limit(20000),
+    sb.from('inquiry_counts').select('staff_id,n').gte('log_date', from).lte('log_date', to).limit(20000)
   ]);
   const leads = ld.data || [], ens = (en.data || []).filter(e => !String(e.invoice_no || '').startsWith('OLD-')), pays = py.data || [];
   const first = {}; (fuAll.data || []).forEach(f => { if (!first[f.lead_id] || f.created_at < first[f.lead_id]) first[f.lead_id] = f.created_at; });
@@ -4675,7 +4899,7 @@ async function weekData(from, to) {
   const answered = resp.filter(x => x != null);
   answered.sort((a, b) => a - b);
   return {
-    leads, ens, pays, chats: ch.data || [],
+    leads, ens, pays, chats: ch.data || [], asks: iq.data || [],
     nLeads: leads.length, nEns: ens.length,
     sales: ens.reduce((a, e) => a + Number(e.agreed_price || 0), 0),
     collected: pays.reduce((a, p) => a + Number(p.amount || 0), 0),
@@ -4705,7 +4929,7 @@ async function viewWeekly(main) {
   const bySeller = people.map(p => ({ p, leads: W.leads.filter(l => l.owner_id === p.id).length, ens: W.ens.filter(e => e.seller_id === p.id).length,
     sales: W.ens.filter(e => e.seller_id === p.id).reduce((a, e) => a + Number(e.agreed_price || 0), 0),
     chats: W.chats.filter(c => c.staff_id === p.id).length, over: overdue.filter(r => r.seller_id === p.id).length,
-    late: lateTasks.filter(t => t.assigned_to === p.id).length })).filter(x => x.leads || x.ens || x.chats || x.over || x.late);
+    asked: sumN(W.asks.filter(c => c.staff_id === p.id)), late: lateTasks.filter(t => t.assigned_to === p.id).length })).filter(x => x.leads || x.ens || x.chats || x.asked || x.over || x.late);
   // حسب البرنامج
   const progs = {}; W.leads.forEach(l => { const k = l.program_id || '-'; (progs[k] ||= { leads: 0, ens: 0, sales: 0 }).leads++; });
   W.ens.forEach(e => { const k = e.program_id || '-'; (progs[k] ||= { leads: 0, ens: 0, sales: 0 }); progs[k].ens++; progs[k].sales += Number(e.agreed_price || 0); });
@@ -4726,7 +4950,7 @@ async function viewWeekly(main) {
   if (topObj) notes.push(`🗣️ أكثر سبب رفض هذا الأسبوع: «${L.objection[topObj[0]] || topObj[0]}» (${topObj[1]}).`);
   if (!notes.length) notes.push('✅ لا توجد مشاكل واضحة هذا الأسبوع.');
   const summary = `تقرير أوسيا الأسبوعي (${cur.from} إلى ${cur.to})\n` +
-    `• طلاب جدد: ${W.nLeads} (السابق ${P.nLeads})\n• تسجيلات: ${W.nEns} (السابق ${P.nEns})\n• قيمة التسجيلات: ${money(W.sales)}\n• المحصّل: ${money(W.collected)} (≈ ${jodTxt(W.collected)})\n` +
+    `• طلاب جدد: ${W.nLeads} (السابق ${P.nLeads})\n• سألوا عن التفاصيل أو السعر واختفوا: ${sumN(W.asks)} (السابق ${sumN(P.asks)})\n• تسجيلات: ${W.nEns} (السابق ${P.nEns})\n• قيمة التسجيلات: ${money(W.sales)}\n• المحصّل: ${money(W.collected)} (≈ ${jodTxt(W.collected)})\n` +
     `• أول رد (الوسيط): ${fmtMin(W.medianResp)}\n• نسبة التحويل: ${W.conv}%\n• أقساط متأخرة: ${overdue.length} طالب بمجموع ${money(overSum)}\n\n` + notes.join('\n');
   main.innerHTML = `<div class="head"><h1>🗞️ تقرير الأسبوع</h1><div>
       <button class="btn" id="wkPrev">→ الأسبوع السابق</button> <button class="btn" id="wkNext" ${end >= today() ? 'disabled' : ''}>الأسبوع التالي ←</button>
@@ -4749,6 +4973,7 @@ async function viewWeekly(main) {
       { t: 'تسجيلات', num: true, f: x => x.ens },
       { t: 'قيمة التسجيلات', num: true, f: x => money(x.sales) },
       { t: 'محادثات في التقرير اليومي', num: true, f: x => x.chats },
+      { t: 'سألوا واختفوا', num: true, f: x => x.asked || '—' },
       { t: 'طلاب عليهم أقساط متأخرة', num: true, f: x => x.over || '—' },
       { t: 'مهام متأخرة', num: true, f: x => x.late ? `<b style="color:#dc2626">${x.late}</b>` : '—' }
     ], bySeller) : '<div class="empty">لا نشاط مسجّل هذا الأسبوع</div>'}
@@ -4784,7 +5009,7 @@ const OBJ = {
   no_reply: { t: '📵 لا يرد', kw: ['ما رد', 'مارد', 'لم يرد', 'لا يرد', 'مغلق', 'ما بيرد'], ad: 'راجع جودة الجمهور في الإعلان: عملاء لا يردون يعني استهدافًا ضعيفًا أو نموذجًا سهلًا جدًا.' },
   other: { t: '❓ أخرى', kw: [], ad: '' }
 };
-const objOfLead = { price: 'price', time: 'time', trust: 'trust', payment_method: 'payment_method', content: 'content', other: 'other' };
+const objOfLead = { price: 'price', time: 'time', trust: 'trust', payment_method: 'payment_method', content: 'content', later: 'later', other: 'other' };
 const objOfChat = { price: 'price', time: 'time', no_reply: 'no_reply' };
 const objKw = txt => { const t = String(txt || '').toLowerCase(); return Object.entries(OBJ).filter(([k, o]) => o.kw.some(w => t.includes(w.toLowerCase()))).map(([k]) => k); };
 async function viewObjections(main) {
