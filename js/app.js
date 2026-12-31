@@ -378,6 +378,7 @@ const NAV = [
   { h: '#/admin/transfers', t: 'الحوالات الواردة', i: '🏦', admin: true },
   { h: '#/admin/funds', t: 'الصناديق', i: '💰', admin: true },
   { h: '#/admin/payroll', t: 'الرواتب والسلف', i: '👛', admin: true },
+  { h: '#/admin/commissions', t: 'عمولات المبيعات', i: '💰', admin: true },
   { h: '#/admin/trainers', t: 'مستحقات المدربين', i: '🧑‍🏫', admin: true },
   { h: '#/admin/daily', t: 'تقارير المبيعات اليومية', i: '🗂️', admin: true },
   { h: '#/admin/handoffs', t: 'تحويلات المسنجر للمبيعات', i: '↪️', admin: true },
@@ -453,6 +454,8 @@ const ROUTES = [
   [/^#\/admin\/transfers$/, viewTransfers, true],
   [/^#\/admin\/funds$/, viewFunds, true],
   [/^#\/admin\/payroll$/, viewPayroll, true],
+  [/^#\/admin\/commissions$/, viewCommissions, true],
+  [/^#\/admin\/commissions\/([\w-]+)$/, viewCommissionFile, true],
   [/^#\/admin\/trainers$/, viewTrainerDues, true],
   [/^#\/admin\/daily$/, viewAdminDaily, true],
   [/^#\/admin\/handoffs$/, viewHandoffs, true],
@@ -1295,7 +1298,7 @@ async function viewInvoice(main, id) {
       ${l.phone ? `<button class="btn wa" id="wa">إرسال الفاتورة PDF واتساب</button>` : ''}
       ${balance > 0 ? '<button class="btn green" id="payInv">✔ الطالب دفع — إصدار سند قبض</button>' : ''}
       <a class="btn" href="#/enrollment/${e.id}">رجوع</a></div>
-    <p class="no-print" id="invSeller">البائع: <b>${esc(staffName(e.seller_id) || '—')}</b> <span class="muted">(داخل النظام فقط، لا يظهر على فاتورة الطالب)</span></p>
+    <p class="no-print" id="invSeller">البائع: <b>${esc(staffName(e.seller_id) || '—')}</b><span class="muted">(داخل النظام فقط، لا يظهر على فاتورة الطالب)</span></p>
     <p class="muted no-print" id="wahint">زر واتساب: على الهاتف تفتح قائمة المشاركة ومعها ملف الفاتورة، فاختر واتساب ثم الطالب. على الكمبيوتر يُنزَّل الملف وتُفتح محادثة الطالب، فاسحب الملف إلى المحادثة وأرسله.</p>
   <div class="iv" dir="ltr">
     <header class="iv-head">
@@ -3237,6 +3240,80 @@ function accountBalances(accs, allTr, moves, exps) {
 }
 
 /* --------- الرواتب --------- */
+// عمولة المبيعات: نسبة حسب نوع البرنامج (دبلوم/دورة/ورشة) من المدفوع فعلًا في الشهر أو من قيمة الفواتير المسجلة فيه
+const comRate = kind => Number((S.settings || {})['commission_pct_' + kind] || 0);
+const comBasis = () => ((S.settings || {}).commission_basis === 'paid' ? 'paid' : 'sold');
+const comSellers = () => String((S.settings || {}).commission_sellers || '').split(',').filter(Boolean);
+const kindTxtC = { diploma: 'دبلوم', course: 'دورة', workshop: 'ورشة' };
+// عمولة فاتورة واحدة بالدولار (نفس حساب كشف الرواتب)، أو null إن كان البائع بلا عمولة
+const invCommission = e => { if (!e || !comSellers().includes(e.seller_id) || ['withdrawn', 'refunded'].includes(e.status)) return null;
+  const kind = (S.programs.find(x => x.id === e.program_id) || {}).kind || 'course', pct = comRate(kind);
+  return { kind, pct, usd: Math.round(Number(e.agreed_price || 0) * pct) / 100 }; };
+async function commissionLines(profileIds, month) {
+  const from = month || '2000-01-01', to = month ? monthStart(addDays(month, 32)) : '2999-01-01';
+  const basis = comBasis(), out = [];
+  if (!profileIds.length) return out;
+  if (basis === 'paid') {
+    const { data, error } = await sb.from('payments').select('id,receipt_no,amount,paid_at,enrollments!inner(id,invoice_no,seller_id,program_id,status,leads(full_name))')
+      .gte('paid_at', from).lt('paid_at', to).in('enrollments.seller_id', profileIds);
+    if (fail(error)) return null;
+    (data || []).forEach(p => { const e = p.enrollments; if (['withdrawn', 'refunded'].includes(e.status)) return;
+      out.push({ seller: e.seller_id, ref: p.receipt_no, inv: e.invoice_no, student: (e.leads || {}).full_name, program_id: e.program_id, date: p.paid_at, usd: Number(p.amount) }); });
+  } else {
+    const { data, error } = await sb.from('enrollments').select('id,invoice_no,seller_id,program_id,status,agreed_price,created_at,leads(full_name)')
+      .gte('created_at', from).lt('created_at', to).in('seller_id', profileIds).not('invoice_no', 'like', 'OLD-%');
+    if (fail(error)) return null;
+    (data || []).forEach(e => { if (['withdrawn', 'refunded'].includes(e.status)) return;
+      out.push({ seller: e.seller_id, ref: e.invoice_no, inv: e.invoice_no, student: (e.leads || {}).full_name, program_id: e.program_id, date: String(e.created_at).slice(0, 10), usd: Number(e.agreed_price) }); });
+  }
+  out.forEach(l => { const pg = S.programs.find(x => x.id === l.program_id) || {}; l.kind = pg.kind || 'course'; l.pct = comRate(l.kind); l.com_usd = Math.round(l.usd * l.pct) / 100; l.com_jod = Math.round(l.com_usd * jodRate() * 100) / 100; });
+  return out;
+}
+// صفحة العمولات: ملف لكل بائع (نور، فرح…) تُضاف إليه عمولة كل فاتورة باعها تلقائيًا. الحساب مباشر من الفواتير، فأي تعديل على الفاتورة (المبلغ، البرنامج، البائع) ينعكس فورًا
+async function viewCommissions(main) {
+  const sellers = comSellers(), m = monthStart();
+  const all = await commissionLines(sellers, null); if (all === null) return;
+  main.innerHTML = `<div class="head"><h1>💰 عمولات المبيعات</h1></div>
+    ${sellers.length ? table([
+      { t: 'البائع', f: id => `<a href="#/admin/commissions/${id}"><b>${esc(staffName(id))}</b></a>` },
+      { t: 'فواتير هذا الشهر', num: true, f: id => all.filter(l => l.seller === id && l.date >= m).length },
+      { t: 'عمولة هذا الشهر $', num: true, f: id => money(jSum(all.filter(l => l.seller === id && l.date >= m), 'com_usd')) },
+      { t: 'كل الفواتير', num: true, f: id => all.filter(l => l.seller === id).length },
+      { t: 'كل العمولات $', num: true, f: id => money(jSum(all.filter(l => l.seller === id), 'com_usd')) },
+      { t: '', f: id => `<a class="btn sm" href="#/admin/commissions/${id}">فتح الملف</a>` }
+    ], sellers) : '<div class="warn">لم تختر بعد من يأخذ عمولة.</div>'}
+    <div class="card" style="margin-top:14px"><h3>قواعد العمولة</h3><form class="f" id="comF">
+      <label>عمولة الدبلوم %<input type="number" step="any" name="commission_pct_diploma" value="${esc(comRate('diploma'))}"></label>
+      <label>عمولة الدورة %<input type="number" step="any" name="commission_pct_course" value="${esc(comRate('course'))}"></label>
+      <label>عمولة الورشة %<input type="number" step="any" name="commission_pct_workshop" value="${esc(comRate('workshop'))}"></label>
+      <label>تُحسب من<select name="commission_basis"><option value="sold" ${comBasis() === 'sold' ? 'selected' : ''}>قيمة الفاتورة عند إصدارها</option><option value="paid" ${comBasis() === 'paid' ? 'selected' : ''}>ما يدفعه الطالب فعلًا</option></select></label>
+      <div class="full"><b>من يأخذ عمولة؟</b> ${S.staff.filter(p => (p.active && ['sales', 'operations'].includes(p.role)) || sellers.includes(p.id)).map(p => `<label class="chk" style="display:inline-flex;margin-inline-end:12px"><input type="checkbox" class="comS" value="${p.id}" ${sellers.includes(p.id) ? 'checked' : ''}> ${esc(p.full_name)}</label>`).join('')}</div>
+      <div><button class="btn primary">حفظ القواعد</button></div></form>
+      <p class="muted">البائع هو «البائع» المختار في الفاتورة. لا عمولة على التسجيل المنسحب أو المسترد، ولا على الطلاب القدامى (OLD-).</p></div>`;
+  $('#comF').onsubmit = async e => {
+    e.preventDefault(); const f = formData(e.target);
+    f.commission_sellers = $$('.comS', e.target).filter(c => c.checked).map(c => c.value).join(',');
+    const { error } = await sb.from('settings').upsert(Object.entries(f).map(([key, value]) => ({ key, value: String(value) })));
+    if (fail(error)) return; Object.assign(S.settings, f); toast('تم حفظ قواعد العمولة'); route();
+  };
+}
+async function viewCommissionFile(main, id) {
+  const ls = await commissionLines([id], null); if (ls === null) return;
+  ls.sort((a, b) => b.date.localeCompare(a.date));
+  const months = [...new Set(ls.map(l => l.date.slice(0, 7) + '-01'))];
+  main.innerHTML = `<div class="head"><h1>💰 ملف عمولات ${esc(staffName(id))}</h1><div class="actions"><a class="btn" href="#/admin/commissions">→ كل البائعين</a></div></div>
+    ${comSellers().includes(id) ? '' : '<div class="warn">هذا الموظف ليس ضمن من يأخذون عمولة. فعّله من صفحة «عمولات المبيعات».</div>'}
+    <div class="grid k4" style="margin-bottom:12px">
+      <div class="kpi"><div class="n">${ls.length}</div><div class="l">فواتير باعها</div></div>
+      <div class="kpi green"><div class="n">${money(jSum(ls, 'com_usd'))}</div><div class="l">مجموع العمولات</div></div>
+      <div class="kpi"><div class="n">${money(jSum(ls.filter(l => l.date >= monthStart()), 'com_usd'))}</div><div class="l">عمولة هذا الشهر</div></div></div>
+    ${ls.length ? months.map(m => { const ml = ls.filter(l => l.date.slice(0, 7) + '-01' === m); return `<h3>${monthLabel(m)}: ${money(jSum(ml, 'com_usd'))} <span class="muted">(${jodN(jSum(ml, 'com_jod'))})</span></h3>` + table([
+      { t: 'التاريخ', f: l => esc(l.date) }, { t: 'الفاتورة', f: l => esc(l.inv) }, { t: 'الطالب', f: l => esc(l.student || '') },
+      { t: 'سبب العمولة', f: l => `${kindTxtC[l.kind] || l.kind}: ${esc(progName(l.program_id))}` },
+      { t: 'قيمة الفاتورة $', num: true, f: l => money(l.usd) }, { t: 'النسبة', num: true, f: l => l.pct + '%' },
+      { t: 'العمولة $', num: true, f: l => `<b>${money(l.com_usd)}</b>` }
+    ], ml); }).join('') : '<div class="empty">لا فواتير باسمه بعد.</div>'}`;
+}
 async function viewPayroll(main) {
   const F = S.payF || (S.payF = { month: monthStart(), tab: 'month' });
   const [{ data: staff, error }, { data: rows }, { data: adv }, { data: accs }, { data: funds }] = await Promise.all([
@@ -3257,7 +3334,7 @@ async function viewPayroll(main) {
 
   main.innerHTML = `<div class="head"><h1>الرواتب والسلف</h1><div class="actions">
       <button class="btn primary" id="genP">↻ إنشاء/تحديث كشف ${monthLabel(F.month)}</button><button class="btn" id="addAdv">+ سلفة</button></div></div>
-    <div class="tabs"><button class="btn ${F.tab === 'month' ? 'primary' : ''}" data-tab="month">📄 كشف الشهر</button><button class="btn ${F.tab === 'adv' ? 'primary' : ''}" data-tab="adv">💵 السلف</button><button class="btn ${F.tab === 'staff' ? 'primary' : ''}" data-tab="staff">👤 الموظفون والرواتب الأساسية</button></div>
+    <div class="tabs"><button class="btn ${F.tab === 'month' ? 'primary' : ''}" data-tab="month">📄 كشف الشهر</button><button class="btn ${F.tab === 'adv' ? 'primary' : ''}" data-tab="adv">💵 السلف</button><button class="btn ${F.tab === 'staff' ? 'primary' : ''}" data-tab="staff">👤 الموظفون والرواتب الأساسية</button><button class="btn ${F.tab === 'com' ? 'primary' : ''}" data-tab="com">💰 العمولات</button></div>
     <div class="filters"><label>الشهر <select id="pm">${months.map(m => `<option value="${m}" ${m === F.month ? 'selected' : ''}>${monthLabel(m)}</option>`).join('')}</select></label></div>
     <div class="grid k4" style="margin-bottom:12px">
       <div class="kpi"><div class="n">${jodN(total)}</div><div class="l">صافي رواتب الشهر (${pr.length} موظف)</div></div>
@@ -3328,10 +3405,36 @@ async function viewPayroll(main) {
       const { error } = await sb.from('salary_advances').delete().eq('id', a.id);
       if (!fail(error)) route();
     });
+  } else if (F.tab === 'com') {
+    const sellers = comSellers();
+    const lines = await commissionLines(sellers, F.month) || [];
+    const kindTxt = kindTxtC;
+    body.innerHTML = `<div class="card" style="margin-bottom:12px"><form class="f" id="comF">
+        <label>عمولة الدبلوم %<input type="number" step="any" name="commission_pct_diploma" value="${esc(comRate('diploma'))}"></label>
+        <label>عمولة الدورة %<input type="number" step="any" name="commission_pct_course" value="${esc(comRate('course'))}"></label>
+        <label>عمولة الورشة %<input type="number" step="any" name="commission_pct_workshop" value="${esc(comRate('workshop'))}"></label>
+        <label>تُحسب من<select name="commission_basis"><option value="paid" ${comBasis() === 'paid' ? 'selected' : ''}>المبالغ التي دفعها الطالب فعلًا في الشهر</option><option value="sold" ${comBasis() === 'sold' ? 'selected' : ''}>قيمة الفاتورة كاملة في شهر التسجيل</option></select></label>
+        <div class="full"><b>من يأخذ عمولة؟</b> ${S.staff.filter(p => p.active && ['sales', 'operations'].includes(p.role) || sellers.includes(p.id)).map(p => `<label class="chk" style="display:inline-flex;margin-inline-end:12px"><input type="checkbox" class="comS" value="${p.id}" ${sellers.includes(p.id) ? 'checked' : ''}> ${esc(p.full_name)}</label>`).join('')}</div>
+        <div><button class="btn primary">حفظ القواعد</button></div></form>
+        <p class="muted">البائع = «البائع» المختار في الفاتورة. لا عمولة على التسجيلات المنسحبة أو المستردة. المبالغ بالدولار تُحوَّل للدينار بسعر صفحة الحوالات (${jodRate()}).</p></div>
+      ${sellers.length ? '' : `<div class="warn">لم تختر بعد من يأخذ عمولة. ضع علامة على أسمائهم في الأعلى ثم احفظ.</div>`}
+      ${sellers.map(id => { const ls = lines.filter(l => l.seller === id); return `<h3>${esc(staffName(id))}: ${money(jSum(ls, 'com_usd'))} = ${jodN(jSum(ls, 'com_jod'))}</h3>` + (ls.length ? table([
+        { t: 'التاريخ', f: l => esc(l.date) }, { t: comBasis() === 'paid' ? 'سند القبض' : 'الفاتورة', f: l => esc(l.ref) }, { t: 'الطالب', f: l => esc(l.student || '') },
+        { t: 'البرنامج', f: l => esc(progName(l.program_id)) + ` <span class="muted">(${kindTxt[l.kind] || l.kind})</span>` },
+        { t: 'المبلغ $', num: true, f: l => money(l.usd) }, { t: 'النسبة', num: true, f: l => l.pct + '%' }, { t: 'العمولة $', num: true, f: l => money(l.com_usd) }, { t: 'بالدينار', num: true, f: l => jodN(l.com_jod) }
+      ], ls) : '<div class="empty">لا مبيعات له في هذا الشهر.</div>'); }).join('')}
+      <p class="muted">تُنقل العمولة إلى كشف الراتب عند الضغط على «↻ إنشاء/تحديث كشف ${monthLabel(F.month)}»، لكل موظف في تبويب «👤 الموظفون» ربطته بحسابه في النظام. إن كان راتبهما ضمن بند واحد مثل «رواتب فريق المبيعات» فأضف عمولتهما يدويًا من «تعديل».</p>`;
+    $('#comF').onsubmit = async e => {
+      e.preventDefault(); const f = formData(e.target);
+      f.commission_sellers = $$('.comS', e.target).filter(c => c.checked).map(c => c.value).join(',');
+      const { error } = await sb.from('settings').upsert(Object.entries(f).map(([key, value]) => ({ key, value: String(value) })));
+      if (fail(error)) return; Object.assign(S.settings, f); toast('تم حفظ قواعد العمولة'); route();
+    };
   } else {
     body.innerHTML = `<div class="actions" style="margin-bottom:8px"><button class="btn primary" id="addSt">+ موظف</button></div>` + table([
       { t: 'الاسم', f: s => `<b>${esc(s.name)}</b>${s.active ? '' : ' <span class="badge b-bad">متوقف</span>'}${s.notes ? `<br><span class="muted">${esc(s.notes)}</span>` : ''}` },
       { t: 'الراتب الأساسي', num: true, f: s => jodN(s.base_jod) },
+      { t: 'حسابه في النظام', f: s => s.profile_id ? esc(staffName(s.profile_id)) + (comSellers().includes(s.profile_id) ? ' 💰' : '') : '—' },
       { t: 'يُصرف من صندوق', f: s => esc(((funds || []).find(f => f.key === s.fund_key) || {}).name || s.fund_key) },
       { t: '', f: s => `<button class="btn sm" data-est="${s.id}">تعديل</button>` }
     ], staff) + `<p class="muted">مجموع رواتب الموظفين في كل صندوق يجب أن يساوي مبلغ الصندوق في «الصناديق ← قواعد التقسيم».</p>`;
@@ -3340,9 +3443,10 @@ async function viewPayroll(main) {
       <label>الراتب الأساسي (دينار)<input type="number" step="any" name="base_jod" value="${esc(s.base_jod ?? 0)}"></label>
       <label>يُصرف من صندوق<select name="fund_key">${salFunds.map(f => `<option value="${f.key}" ${f.key === (s.fund_key || 'sal_staff') ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></label>
       <label class="chk"><input type="checkbox" name="active" ${s.active !== false ? 'checked' : ''}> فعّال</label>
+      <label>حسابه في النظام (البائع في الفواتير)<select name="profile_id">${staffOpts(s.profile_id || '', '— بلا حساب —')}</select></label>
       <label class="full">ملاحظات<input name="notes" value="${esc(s.notes || '')}"></label>`,
     async f => {
-      f.base_jod = Number(f.base_jod || 0);
+      f.base_jod = Number(f.base_jod || 0); f.profile_id = f.profile_id || null;
       const { error } = s.id ? await sb.from('staff_pay').update(f).eq('id', s.id) : await sb.from('staff_pay').insert(f);
       if (fail(error)) return false; toast('تم الحفظ'); route();
     });
@@ -3354,11 +3458,15 @@ async function viewPayroll(main) {
   $$('[data-tab]', main).forEach(b => b.onclick = () => { F.tab = b.dataset.tab; route(); });
   $('#genP').onclick = async () => {
     const ins = [];
+    const lines = await commissionLines(comSellers(), F.month);
+    if (lines === null) return;
     for (const s of staff.filter(s => s.active)) {
       const advSum = jSum(mAdv.filter(a => a.staff_id === s.id), 'amount_jod');
       const ex = pr.find(r => r.staff_id === s.id);
-      if (!ex) ins.push({ month: F.month, staff_id: s.id, base_jod: s.base_jod, advance_jod: advSum });
-      else if (!ex.paid) await sb.from('payroll').update({ base_jod: s.base_jod, advance_jod: advSum }).eq('id', ex.id);
+      const com = s.profile_id && comSellers().includes(s.profile_id) ? Math.round(jSum(lines.filter(l => l.seller === s.profile_id), 'com_jod') * 100) / 100 : null;
+      const upd = { base_jod: s.base_jod, advance_jod: advSum }; if (com !== null) upd.commission_jod = com;
+      if (!ex) ins.push({ month: F.month, staff_id: s.id, ...upd });
+      else if (!ex.paid) await sb.from('payroll').update(upd).eq('id', ex.id);
     }
     if (ins.length) { const { error } = await sb.from('payroll').insert(ins); if (fail(error)) return; }
     toast('تم تجهيز كشف ' + monthLabel(F.month)); route();
