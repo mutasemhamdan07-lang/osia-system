@@ -3675,6 +3675,27 @@ function trainerPlanEditor(box, plan, startDate, changed) {
   if (T.length) draw();
   return { value, seed, weeks: () => { if (T.length) weeks(); } };
 }
+// سعر الدورة في الجدول بالدولار الأمريكي: قبل الخصم وبعده
+const hasVal = v => v !== null && v !== undefined && v !== '';
+const priceFields = c => `<label>السعر قبل الخصم (دولار أمريكي $)<input type="number" step="any" min="0" name="price_before_usd" value="${esc(c.price_before_usd)}"></label>
+    <label>السعر بعد الخصم (دولار أمريكي $)<input type="number" step="any" min="0" name="price_after_usd" value="${esc(c.price_after_usd)}" placeholder="اتركه فارغًا إذا لا يوجد خصم"></label>`;
+function readPrices(f) {
+  ['price_before_usd', 'price_after_usd'].forEach(k => { f[k] = hasVal(f[k]) ? Math.round(Number(f[k]) * 100) / 100 : null; });
+  const bad = f.price_after_usd !== null && f.price_before_usd === null ? 'اكتب السعر قبل الخصم أيضًا'
+    : f.price_after_usd !== null && f.price_after_usd > f.price_before_usd ? 'السعر بعد الخصم أكبر من السعر قبل الخصم' : '';
+  if (bad) toast(bad, true);
+  return !bad;
+}
+const discPct = c => hasVal(c.price_after_usd) && Number(c.price_before_usd) > Number(c.price_after_usd) ? Math.round((1 - c.price_after_usd / c.price_before_usd) * 100) : 0;
+const priceAfterHtml = c => hasVal(c.price_after_usd) ? `<b>${money(c.price_after_usd)}</b>${discPct(c) ? ` <span class="badge b-ok" dir="rtl">خصم ${discPct(c)}%</span>` : ''}` : '<span class="muted">—</span>';
+function priceForm(c) {
+  modal(`سعر ${progName(c.program_id)}${c.title ? ` (${c.title})` : ''}`, priceFields(c), async f => {
+    if (!readPrices(f)) return false;
+    const { error } = await sb.from('cohorts').update({ price_before_usd: f.price_before_usd, price_after_usd: f.price_after_usd }).eq('id', c.id);
+    if (fail(error)) return false;
+    toast('تم حفظ السعر'); route();
+  });
+}
 function cohortForm(c = {}) {
   const dw = c.days_of_week || [];
   const form = modal(c.id ? 'تعديل الدفعة' : 'دفعة جديدة', `
@@ -3695,12 +3716,14 @@ function cohortForm(c = {}) {
     <label data-one>أجر اليوم التدريبي ($)<input type="number" step="any" name="trainer_day_rate" value="${esc(c.trainer_day_rate)}"></label>
     <label data-one>عدد الأيام التدريبية<input type="number" name="training_days" value="${esc(c.training_days)}"></label>
     <label>تاريخ الانتهاء<input type="date" name="end_date" value="${esc(c.end_date)}"></label>
+    ${priceFields(c)}
     <label>الحد الأدنى للطلاب<input type="number" name="min_students" value="${esc(c.min_students || 5)}"></label>
     <label>العدد المستهدف<input type="number" name="target_students" value="${esc(c.target_students || 10)}"></label>
     <label>الحالة<select name="status">${opts(L.cohort, c.status || 'collecting')}</select></label>
     <label>رابط جروب الواتساب<input name="whatsapp_group" dir="ltr" value="${esc(c.whatsapp_group)}"></label>
     <label class="full">ملاحظات<textarea name="notes">${esc(c.notes)}</textarea></label>`,
   async f => {
+    if (!readPrices(f)) return false;
     f.days_of_week = [0, 1, 2, 3, 4, 5, 6].filter(d => f['day_' + d]);
     [0, 1, 2, 3, 4, 5, 6].forEach(d => delete f['day_' + d]);
     if (!f.days_of_week.length) f.days_of_week = null;
@@ -3849,6 +3872,8 @@ async function viewSchedule(main) {
       { t: 'الساعات التدريبية', num: true, f: c => c.total_hours || (c._h && c._s.length > 1 ? trainHrs(c._h * c._s.length) : '—') },
       { t: 'البدء', f: c => esc(c.start_date || '—') },
       { t: 'الانتهاء', f: c => esc(c._end || '—') },
+      { t: 'السعر قبل الخصم', num: true, f: c => money(c.price_before_usd) },
+      { t: 'السعر بعد الخصم', num: true, f: c => priceAfterHtml(c) + (can ? `<br><button class="btn sm" data-pr="${c.id}">${hasVal(c.price_before_usd) ? 'تعديل السعر' : '➕ أضف السعر'}</button>` : '') },
       { t: 'المدرب', f: c => esc(c.trainer_name || '—') },
       { t: 'الحالة', f: c => badge(L.cohort, c.status) },
       { t: 'الطلاب', num: true, f: c => (sm[c.id] || {}).enrolled || 0 },
@@ -3879,6 +3904,8 @@ async function viewSchedule(main) {
           <tr><th>تاريخ الانتهاء</th><td>${esc(fmtD(c._end))}</td></tr>
           <tr><th>الجلسة القادمة</th><td>${next ? esc(fmtD(next)) + (hasPlan(c) ? ` مع ${esc(planSessions(c).find(x => x.d === next).t.name)}` : '') : '—'}</td></tr>
           <tr><th>عدد الجلسات / الساعات التدريبية</th><td>${esc(c.sessions_count || (c._s.length > 1 ? c._s.length : '—'))} / ${esc(c.total_hours || (c._h && c._s.length > 1 ? trainHrs(c._h * c._s.length) : '—'))}</td></tr>
+          <tr><th>السعر قبل الخصم</th><td>${hasVal(c.price_before_usd) ? money(c.price_before_usd) : 'غير محدد'}</td></tr>
+          ${hasVal(c.price_after_usd) ? `<tr><th>السعر بعد الخصم</th><td>${priceAfterHtml(c)}</td></tr>` : ''}
           <tr><th>المدرب</th><td>${esc(c.trainer_name || '—')}</td></tr>
           ${c.schedule_text ? `<tr><th>ملاحظة المواعيد</th><td>${esc(c.schedule_text)}</td></tr>` : ''}
         </tbody></table></div>
@@ -3891,6 +3918,7 @@ async function viewSchedule(main) {
   $('#mNext').onclick = () => go(nextM.slice(0, 7));
   if ($('#add')) $('#add').onclick = () => cohortForm({ start_date: m1 > today() ? m1 : today(), status: 'scheduled' });
   $$('[data-ed]', main).forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); cohortForm(rows.find(c => c.id === b.dataset.ed)); });
+  $$('[data-pr]', main).forEach(b => b.onclick = () => priceForm(rows.find(c => c.id === b.dataset.pr)));
   $$('[data-dc]', main).forEach(b => b.onclick = async e => {
     e.preventDefault(); e.stopPropagation(); b.disabled = true;
     if (await cohortDelete(rows.find(c => c.id === b.dataset.dc))) route(); else b.disabled = false;
