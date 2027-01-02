@@ -1437,6 +1437,17 @@ function saveBlob(blob, name) {
 }
 
 
+// رابط الحساب الإعلاني: يقبل اللصق بدون https:// ، ويرفض ما ليس رابطًا. يعيد null للفارغ و false للخطأ
+function adLink(v) {
+  v = String(v || '').trim();
+  if (!v) return null;
+  if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
+  try { if (!/\s/.test(v) && new URL(v).hostname.includes('.')) return v; } catch { /* ليس رابطًا */ }
+  toast('الرابط غير صحيح. انسخه من شريط العنوان والصقه كما هو', true);
+  return false;
+}
+const adLinkInput = v => `<label class="full">رابط الحساب الإعلاني<input name="link" dir="ltr" inputmode="url" placeholder="https://adsmanager.facebook.com/..." value="${esc(v || '')}"></label>`;
+
 /* ---------------------------------------------------------------------
    الحسابات الإعلانية (للإدارة فقط): البرنامج، الصرف اليومي، الرصيد
    --------------------------------------------------------------------- */
@@ -1471,6 +1482,7 @@ async function viewAdAccounts(main) {
     <p class="muted">اضغط «تحديث» لتسجيل المبلغ الذي يطلبه فيسبوك والبطاقة والملاحظات. كل تحديث يُحفظ في «السجل».</p>
     ${table([
       { t: 'الحساب', f: r => `<b dir="ltr">${esc(r.name)}</b>${r.active ? '' : ' <span class="badge b-bad">متوقف</span>'}` },
+      { t: 'الرابط', f: r => r.link ? `<a class="btn sm" href="${esc(r.link)}" target="_blank" rel="noopener noreferrer">🔗 فتح الحساب</a>` : `<button class="btn sm" data-edit="${r.id}">+ إضافة رابط</button>` },
       { t: 'الدورة / الدبلوم الحالي', f: r => esc(r.program_id ? progName(r.program_id) : '—') },
       { t: 'رقم البطاقة', f: r => r.card_last4 ? `<span dir="ltr">•••• ${esc(r.card_last4)}</span>` : '<span class="muted">—</span>' },
       { t: 'المبلغ الذي يطلبه فيسبوك', num: true, f: r => Number(r.debt) > 0 ? `<b style="color:#dc2626">${money(r.debt)}</b>` : '<span class="muted">$0</span>' },
@@ -1654,12 +1666,14 @@ async function viewAdAccounts(main) {
   adq.focus();
   $('#add').onclick = () => progPicker(modal('حساب إعلاني جديد', `
     <label class="full">اسم الحساب *<input name="name" dir="ltr" required></label>
+    ${adLinkInput()}
     <label class="full">الدورة / الدبلوم<select name="program_id">${programOpts(null, '— لا شيء الآن —')}</select></label>
     <label>رقم البطاقة (آخر 4 أرقام فقط)<input name="card_last4" dir="ltr" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="مثال: 8493" value=""></label>
     <label>المبلغ الذي يطلبه فيسبوك ($)<input type="number" step="any" min="0" name="debt" value="0"></label>
     <label class="full">ملاحظات<textarea name="notes"></textarea></label>`,
   async f => {
     f.debt = Number(f.debt || 0); f.card_last4 = f.card_last4 || null;
+    f.link = adLink(f.link); if (f.link === false) return false;
     const { error } = await sb.from('ad_accounts').insert(f);
     if (fail(error)) return false;
     toast('تمت إضافة الحساب'); route();
@@ -1692,10 +1706,12 @@ async function viewAdAccounts(main) {
     const r = rows.find(x => x.id === b.dataset.edit);
     const form = modal('تعديل ' + r.name, `
       <label class="full">اسم الحساب *<input name="name" dir="ltr" required value="${esc(r.name)}"></label>
+      ${adLinkInput(r.link)}
       <label class="chk full"><input type="checkbox" name="active" ${r.active ? 'checked' : ''}> الحساب فعّال</label>
       <div class="full"><button type="button" class="btn sm danger" id="delAcc">حذف الحساب وسجله</button></div>`,
     async f => {
-      const { error } = await sb.from('ad_accounts').update({ name: f.name, active: f.active }).eq('id', r.id);
+      const link = adLink(f.link); if (link === false) return false;
+      const { error } = await sb.from('ad_accounts').update({ name: f.name, active: f.active, link }).eq('id', r.id);
       if (fail(error)) return false;
       toast('تم الحفظ'); route();
     });
